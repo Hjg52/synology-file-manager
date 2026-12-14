@@ -1,7 +1,7 @@
 import { Link } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
 import { CheckCircle2, CircleAlert, CircleDashed, RefreshCw } from "lucide-react";
-import { endpoints } from "../api/client";
+import { ApiError, endpoints } from "../api/client";
 import { Button, Logo } from "../components/ui";
 
 /** Diagnostics for administrators. Shows only non-sensitive configuration state. */
@@ -23,7 +23,7 @@ export function SetupPage() {
 
         <div className="mt-6 overflow-hidden rounded-xl border border-line bg-surface">
           {q.isLoading && <Row state="pending" title="Checking…" />}
-          {q.isError && <Row state="bad" title="The app server isn't responding" detail="Check that the container is running and healthy." />}
+          {q.isError && <ErrorRow error={q.error} />}
           {s && (
             <>
               <Row
@@ -91,4 +91,21 @@ function Row({ state, title, detail }: { state: "ok" | "bad" | "warn" | "pending
       </div>
     </div>
   );
+}
+
+function ErrorRow({ error }: { error: unknown }) {
+  const e = error instanceof ApiError ? error : null;
+  if (e?.code === "ACCESS_DENIED_EDGE") {
+    return (
+      <Row
+        state="bad"
+        title="Blocked: no Cloudflare Access token"
+        detail="Cloudflare Access validation is on, so the app only answers requests that came through Cloudflare. Open it via your public hostname, or temporarily clear CF_ACCESS_TEAM_DOMAIN and CF_ACCESS_AUD to test on your LAN."
+      />
+    );
+  }
+  if (!e || e.code === "NETWORK") {
+    return <Row state="bad" title="The app server isn't responding" detail="Check that the container is running and healthy." />;
+  }
+  return <Row state="bad" title="The app server returned an error" detail={`${e.message} (HTTP ${e.status}, ${e.code})`} />;
 }
