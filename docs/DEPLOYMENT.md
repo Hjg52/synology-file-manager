@@ -37,4 +37,4 @@ Pull the new code (or replace the files), then Container Manager > Project > *sy
 Only `data/app.db` holds state (sessions + audit log). Back it up with Hyper Backup, or stop the project and copy `data/`. Losing it only signs everyone out.
 
 ## Resource notes
-Compose caps the container at 384 MB RAM and 1 CPU. Idle usage is expected around 60-90 MB. **[live]** measure on the DS223 and record in TEST_RESULTS.
+Compose caps the container at 384 MB RAM and gives it a lower CPU priority (`cpu_shares: 512`). A hard CPU cap (`cpus:`) can't be used on DSM: its kernel lacks CFS quota support and the container fails to create with "NanoCPUs can not be set". Idle usage is expected around 60-90 MB. **[live]** measure on the DS223 and record in TEST_RESULTS.

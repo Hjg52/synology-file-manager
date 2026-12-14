@@ -13,7 +13,7 @@
 | Path traversal | Paths must be absolute, start with a share, contain no `.`/`..`/empty segments, backslashes or control characters; normalised to NFC; rejected before DSM. |
 | Bypassing Cloudflare Access (e.g. LAN or tunnel misconfig) | Optional backend JWT verification with issuer + audience; Access identity bound to the session. |
 | Header injection via file names | `Content-Disposition` built from a sanitised ASCII fallback + RFC 5987 encoding (tested with CR/LF/quotes). |
-| Container compromise blast radius | Runs as `node` (uid 1000), read-only root FS, `cap_drop: ALL`, `no-new-privileges`, memory/pid limits, no NAS volumes mounted. |
+| Container compromise blast radius | Runs as `node` (uid 1000), read-only root FS, `cap_drop: ALL`, `no-new-privileges`, memory limit, no NAS volumes mounted. |
 | Expired/revoked DSM sessions | DSM 106/107/119/150 end the app session immediately. |
 | Secret rotation | Changing `SESSION_SECRET` invalidates all sessions safely (decrypt fails → treated as expired). |
 

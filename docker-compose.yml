@@ -34,8 +34,11 @@ services:
     cap_drop:
       - ALL
     mem_limit: 384m
-    cpus: 1.0
-    pids_limit: 200
+    # No `cpus:` limit: Synology's kernel lacks CFS quota support, so Docker
+    # refuses to create the container ("NanoCPUs can not be set"). cpu_shares
+    # is a relative weight that works on DSM (same as Container Manager's
+    # "CPU priority"). pids_limit is also omitted for DSM kernel compatibility.
+    cpu_shares: 512
     logging:
       driver: json-file
       options:
