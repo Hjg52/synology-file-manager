@@ -1,0 +1,41 @@
+import { sqliteTable, text, integer, index } from "drizzle-orm/sqlite-core";
+
+/**
+ * Application metadata only. This database never stores NAS file contents,
+ * Synology passwords, or any copy of DSM permissions.
+ */
+
+/** One row per signed-in browser session. */
+export const sessions = sqliteTable(
+  "sessions",
+  {
+    /** SHA-256 of the opaque cookie value; the raw value is never stored. */
+    idHash: text("id_hash").primaryKey(),
+    username: text("username").notNull(),
+    /** AES-256-GCM encrypted JSON {sid, synoToken}. */
+    dsmSessionEnc: text("dsm_session_enc").notNull(),
+    /** Cloudflare Access identity bound at login, when Access is enabled. */
+    edgeIdentity: text("edge_identity"),
+    createdAt: integer("created_at").notNull(),
+    lastSeenAt: integer("last_seen_at").notNull(),
+    expiresAt: integer("expires_at").notNull(),
+    userAgent: text("user_agent"),
+    ip: text("ip"),
+  },
+  (t) => [index("sessions_expires_idx").on(t.expiresAt), index("sessions_username_idx").on(t.username)],
+);
+
+/** Security-relevant events. Never contains passwords, sids or tokens. */
+export const auditEvents = sqliteTable(
+  "audit_events",
+  {
+    id: integer("id").primaryKey({ autoIncrement: true }),
+    at: integer("at").notNull(),
+    event: text("event").notNull(),
+    outcome: text("outcome").notNull(),
+    username: text("username"),
+    ip: text("ip"),
+    detail: text("detail"),
+  },
+  (t) => [index("audit_at_idx").on(t.at)],
+);

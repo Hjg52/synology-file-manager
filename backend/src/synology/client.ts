@@ -1,0 +1,313 @@
+import { readFileSync } from "node:fs";
+import { Readable } from "node:stream";
+import { Agent, request, type Dispatcher } from "undici";
+import type { Logger } from "pino";
+import { AppError } from "../errors.js";
+import { mapAuthError, mapFileStationError } from "./errors.js";
+
+/**
+ * Thin client for the official Synology DSM Web API.
+ *
+ * Design rules (see docs/ARCHITECTURE.md):
+ *  - API paths and versions are discovered at runtime via SYNO.API.Info.
+ *  - Every file operation runs with the *end user's own* DSM session id.
+ *    There is no shared/admin session anywhere in this client.
+ *  - Credentials and session ids travel in POST bodies, never in URLs, so they
+ *    don't land in proxy or DSM access logs.
+ *  - Errors are mapped per API family into AppError; raw DSM codes are kept
+ *    for logs only.
+ */
+
+export interface DsmApiEntry {
+  path: string;
+  minVersion: number;
+  maxVersion: number;
+}
+export type DsmApiMap = Record<string, DsmApiEntry>;
+
+export interface DsmSession {
+  sid: string;
+  synoToken?: string;
+}
+
+/** Version range this code is written against, per API. Highest overlap wins. */
+export const SUPPORTED_VERSIONS: Record<string, [number, number]> = {
+  "SYNO.API.Auth": [3, 6],
+  "SYNO.FileStation.Info": [1, 2],
+  "SYNO.FileStation.List": [1, 2],
+  "SYNO.FileStation.Download": [1, 2],
+};
+
+/** APIs we look up during discovery (some are for later phases; shown in diagnostics). */
+export const DISCOVERED_APIS = [
+  "SYNO.API.Auth",
+  "SYNO.FileStation.Info",
+  "SYNO.FileStation.List",
+  "SYNO.FileStation.Download",
+  "SYNO.FileStation.Upload",
+  "SYNO.FileStation.CreateFolder",
+  "SYNO.FileStation.Rename",
+  "SYNO.FileStation.CopyMove",
+  "SYNO.FileStation.Delete",
+  "SYNO.FileStation.Search",
+  "SYNO.FileStation.Sharing",
+  "SYNO.FileStation.Thumb",
+];
+
+type Family = "auth" | "filestation";
+type Params = Record<string, string | number | boolean | undefined>;
+
+interface DsmEnvelope<T> {
+  success: boolean;
+  data?: T;
+  error?: { code: number; errors?: unknown };
+}
+
+export interface DsmClientOptions {
+  baseUrl: URL;
+  timeoutMs: number;
+  logger: Logger;
+  caFile?: string;
+  rejectUnauthorized?: boolean;
+  /** Injected for tests. */
+  dispatcher?: Dispatcher;
+  discoveryTtlMs?: number;
+}
+
+export interface DsmStreamResponse {
+  statusCode: number;
+  headers: Record<string, string | string[] | undefined>;
+  body: Readable;
+}
+
+const DSM_SESSION_NAME = "FileStation";
+
+export class DsmClient {
+  private readonly baseUrl: URL;
+  private readonly dispatcher: Dispatcher;
+  private readonly timeoutMs: number;
+  private readonly log: Logger;
+  private readonly discoveryTtlMs: number;
+  private apiCache: { at: number; map: DsmApiMap } | null = null;
+  private inflightDiscovery: Promise<DsmApiMap> | null = null;
+
+  constructor(opts: DsmClientOptions) {
+    this.baseUrl = opts.baseUrl;
+    this.timeoutMs = opts.timeoutMs;
+    this.log = opts.logger.child({ module: "dsm" });
+    this.discoveryTtlMs = opts.discoveryTtlMs ?? 10 * 60_000;
+    this.dispatcher =
+      opts.dispatcher ??
+      new Agent({
+        connect: {
+          ca: opts.caFile ? readFileSync(opts.caFile) : undefined,
+          rejectUnauthorized: opts.rejectUnauthorized ?? true,
+        },
+        keepAliveTimeout: 10_000,
+        connections: 16,
+      });
+  }
+
+  private url(path: string): string {
+    // DSM web APIs live under /webapi/. Discovery returns paths relative to it.
+    return new URL(`/webapi/${path.replace(/^\/+/, "")}`, this.baseUrl).toString();
+  }
+
+  /** Discover API paths/versions via SYNO.API.Info. Cached; safe metadata only. */
+  async discover(force = false): Promise<DsmApiMap> {
+    if (!force && this.apiCache && Date.now() - this.apiCache.at < this.discoveryTtlMs) {
+      return this.apiCache.map;
+    }
+    if (this.inflightDiscovery) return this.inflightDiscovery;
+    this.inflightDiscovery = (async () => {
+      const body = new URLSearchParams({
+        api: "SYNO.API.Info",
+        version: "1",
+        method: "query",
+        query: DISCOVERED_APIS.join(","),
+      });
+      const env = await this.post<DsmApiMap>(this.url("query.cgi"), body);
+      if (!env.success || !env.data) {
+        throw new AppError("DSM_ERROR", "DSM API discovery failed.", { dsmCode: env.error?.code });
+      }
+      this.apiCache = { at: Date.now(), map: env.data };
+      return env.data;
+    })();
+    try {
+      return await this.inflightDiscovery;
+    } finally {
+      this.inflightDiscovery = null;
+    }
+  }
+
+  /** Pick path + version for an API, intersecting DSM's range with ours. */
+  async resolve(api: string): Promise<{ path: string; version: number }> {
+    const map = await this.discover();
+    const entry = map[api];
+    const supported = SUPPORTED_VERSIONS[api];
+    if (!entry || !supported) {
+      throw new AppError("DSM_API_UNAVAILABLE", `The NAS does not expose ${api}. Is File Station installed and enabled?`);
+    }
+    const version = Math.min(entry.maxVersion, supported[1]);
+    if (version < Math.max(entry.minVersion, supported[0])) {
+      throw new AppError("DSM_API_UNAVAILABLE", `The NAS's ${api} versions (${entry.minVersion}-${entry.maxVersion}) are not supported by this app.`);
+    }
+    return { path: entry.path, version };
+  }
+
+  async login(input: { account: string; password: string; otpCode?: string }): Promise<DsmSession & { deviceId?: string }> {
+    const { path, version } = await this.resolve("SYNO.API.Auth");
+    const params: Params = {
+      api: "SYNO.API.Auth",
+      version,
+      method: "login",
+      account: input.account,
+      passwd: input.password,
+      session: DSM_SESSION_NAME,
+      format: "sid",
+      otp_code: input.otpCode,
+    };
+    if (version >= 6) params.enable_syno_token = "yes";
+    const env = await this.post<{ sid?: string; synotoken?: string; did?: string }>(this.url(path), toForm(params));
+    if (!env.success || !env.data?.sid) {
+      const code = env.error?.code ?? 100;
+      throw mapAuthError(code);
+    }
+    return { sid: env.data.sid, synoToken: env.data.synotoken, deviceId: env.data.did };
+  }
+
+  /** Best-effort logout; failures are logged, never thrown. */
+  async logout(session: DsmSession): Promise<void> {
+    try {
+      const { path, version } = await this.resolve("SYNO.API.Auth");
+      const env = await this.post(this.url(path), toForm({ api: "SYNO.API.Auth", version, method: "logout", session: DSM_SESSION_NAME, ...sessionParams(session) }));
+      if (!env.success) this.log.debug({ dsmCode: env.error?.code }, "DSM logout returned an error");
+    } catch (err) {
+      this.log.warn({ err: safeErr(err) }, "DSM logout failed");
+    }
+  }
+
+  /** Call a JSON-returning DSM API with the user's session. */
+  async call<T>(api: string, method: string, params: Params, session: DsmSession): Promise<T> {
+    const { path, version } = await this.resolve(api);
+    const family: Family = api.startsWith("SYNO.API.Auth") ? "auth" : "filestation";
+    const env = await this.post<T>(this.url(path), toForm({ api, version, method, ...params, ...sessionParams(session) }));
+    if (!env.success) {
+      const code = env.error?.code ?? 100;
+      throw family === "auth" ? mapAuthError(code) : mapFileStationError(code);
+    }
+    return env.data as T;
+  }
+
+  /**
+   * Call a DSM API that returns a binary body (e.g. Download). The body is
+   * returned as a stream and never buffered. DSM signals failures either with
+   * a JSON envelope or a non-2xx status, so both are checked.
+   */
+  async stream(api: string, method: string, params: Params, session: DsmSession, headers: Record<string, string> = {}): Promise<DsmStreamResponse> {
+    const { path, version } = await this.resolve(api);
+    const res = await this.raw(this.url(path), toForm({ api, version, method, ...params, ...sessionParams(session) }), headers, true);
+    const ctype = String(res.headers["content-type"] ?? "");
+    const isAttachment = res.headers["content-disposition"] !== undefined;
+    const length = Number(res.headers["content-length"] ?? NaN);
+    // A DSM error envelope is small JSON without Content-Disposition. Only then
+    // do we buffer (bounded) to inspect it; real files always stream.
+    if (!isAttachment && ctype.includes("application/json") && (Number.isNaN(length) || length < 64 * 1024)) {
+      const text = await res.body.text();
+      let env: DsmEnvelope<unknown> | null = null;
+      try {
+        env = JSON.parse(text) as DsmEnvelope<unknown>;
+      } catch {
+        /* not an envelope */
+      }
+      if (env && typeof env === "object" && "success" in env && !env.success) {
+        throw mapFileStationError(env.error?.code ?? 100);
+      }
+      return { statusCode: res.statusCode, headers: res.headers, body: Readable.from([Buffer.from(text)]) };
+    }
+    if (res.statusCode === 404) {
+      res.body.resume();
+      throw new AppError("NOT_FOUND", "That file does not exist, or you don't have permission to read it.");
+    }
+    if (res.statusCode >= 400 && res.statusCode !== 416) {
+      res.body.resume();
+      throw new AppError("DSM_ERROR", `The NAS returned HTTP ${res.statusCode}.`);
+    }
+    return { statusCode: res.statusCode, headers: res.headers, body: res.body as unknown as Readable };
+  }
+
+  private async post<T>(url: string, body: URLSearchParams): Promise<DsmEnvelope<T>> {
+    const res = await this.raw(url, body, {}, false);
+    const text = await res.body.text();
+    if (res.statusCode >= 400) {
+      throw new AppError("DSM_ERROR", `The NAS returned HTTP ${res.statusCode}.`);
+    }
+    try {
+      return JSON.parse(text) as DsmEnvelope<T>;
+    } catch {
+      throw new AppError("DSM_ERROR", "The NAS returned an unexpected response. Is DSM_URL pointing at DSM?");
+    }
+  }
+
+  private async raw(url: string, body: URLSearchParams, headers: Record<string, string>, streaming: boolean) {
+    try {
+      return await request(url, {
+        method: "POST",
+        dispatcher: this.dispatcher,
+        body: body.toString(),
+        headers: { "content-type": "application/x-www-form-urlencoded; charset=utf-8", ...headers },
+        headersTimeout: this.timeoutMs,
+        // Streaming bodies (downloads) may legitimately take a long time; only
+        // abort if the NAS stops sending data for this long.
+        bodyTimeout: streaming ? 5 * 60_000 : this.timeoutMs,
+      });
+    } catch (err) {
+      this.log.warn({ err: safeErr(err) }, "DSM request failed");
+      throw new AppError("DSM_UNREACHABLE", describeNetworkError(err), { cause: err });
+    }
+  }
+}
+
+function sessionParams(session: DsmSession): Params {
+  return { _sid: session.sid, SynoToken: session.synoToken };
+}
+
+/** DSM v2+ FileStation params are JSON-encoded strings. Callers pass them pre-encoded. */
+function toForm(params: Params): URLSearchParams {
+  const out = new URLSearchParams();
+  for (const [k, v] of Object.entries(params)) {
+    if (v === undefined || v === "") continue;
+    out.set(k, String(v));
+  }
+  return out;
+}
+
+function describeNetworkError(err: unknown): string {
+  const code = (err as { code?: string; cause?: { code?: string } })?.code ?? (err as { cause?: { code?: string } })?.cause?.code;
+  switch (code) {
+    case "ECONNREFUSED":
+      return "Could not connect to DSM (connection refused). Check DSM_URL and that DSM's port is reachable from the container.";
+    case "ENOTFOUND":
+    case "EAI_AGAIN":
+      return "Could not resolve the DSM host name in DSM_URL.";
+    case "ETIMEDOUT":
+    case "UND_ERR_CONNECT_TIMEOUT":
+    case "UND_ERR_HEADERS_TIMEOUT":
+      return "Timed out waiting for DSM.";
+    case "DEPTH_ZERO_SELF_SIGNED_CERT":
+    case "SELF_SIGNED_CERT_IN_CHAIN":
+    case "UNABLE_TO_VERIFY_LEAF_SIGNATURE":
+    case "ERR_TLS_CERT_ALTNAME_INVALID":
+    case "CERT_HAS_EXPIRED":
+      return `DSM's TLS certificate could not be verified (${code}). Provide DSM_CA_FILE, or see docs/DEPLOYMENT.md.`;
+    default:
+      return "Could not reach DSM.";
+  }
+}
+
+/** Strip anything that might carry secrets from an error before logging. */
+export function safeErr(err: unknown): { name?: string; message?: string; code?: unknown } {
+  if (err instanceof AppError) return { name: err.name, message: err.message, code: err.dsmCode };
+  if (err instanceof Error) return { name: err.name, message: err.message, code: (err as { code?: unknown }).code };
+  return { message: String(err) };
+}

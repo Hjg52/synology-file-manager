@@ -1,0 +1,235 @@
+import Fastify, { type FastifyBaseLogger, type FastifyInstance, type FastifyReply, type FastifyRequest } from "fastify";
+import cookie from "@fastify/cookie";
+import helmet from "@fastify/helmet";
+import rateLimit from "@fastify/rate-limit";
+import fastifyStatic from "@fastify/static";
+import { existsSync } from "node:fs";
+import { join, resolve } from "node:path";
+import pino, { type Logger } from "pino";
+import type { Dispatcher } from "undici";
+import type { JWTVerifyGetKey } from "jose";
+import { ZodError } from "zod";
+import type { AppConfig } from "./config.js";
+import { openDb, type Db } from "./db/client.js";
+import { AppError } from "./errors.js";
+import { Audit } from "./audit.js";
+import { DsmClient, safeErr } from "./synology/client.js";
+import { FileStation } from "./synology/filestation.js";
+import { SessionCrypto } from "./sessions/crypto.js";
+import { SessionStore, type AppSession } from "./sessions/store.js";
+import { CfAccessVerifier } from "./security/cfAccess.js";
+import { LoginThrottle } from "./security/throttle.js";
+import { authRoutes } from "./routes/auth.js";
+import { fileRoutes } from "./routes/files.js";
+import { systemRoutes } from "./routes/system.js";
+
+declare module "fastify" {
+  interface FastifyRequest {
+    edgeIdentity: string | null;
+    appSession: AppSession | null;
+  }
+}
+
+export interface AppDeps {
+  config: AppConfig;
+  logger?: Logger;
+  db?: Db;
+  /** Test hook: route DSM traffic through a custom dispatcher. */
+  dsmDispatcher?: Dispatcher;
+  /** Test hook: custom JWKS for Cloudflare Access. */
+  cfJwks?: JWTVerifyGetKey;
+  now?: () => number;
+}
+
+export interface Services {
+  config: AppConfig;
+  dsm: DsmClient | null;
+  files: FileStation | null;
+  sessions: SessionStore | null;
+  crypto: SessionCrypto | null;
+  audit: Audit;
+  throttle: LoginThrottle;
+  cookieName: string;
+}
+
+export async function buildApp(deps: AppDeps): Promise<{ app: FastifyInstance; services: Services }> {
+  const { config } = deps;
+  const logger =
+    deps.logger ??
+    pino({
+      level: config.LOG_LEVEL,
+      redact: {
+        paths: ["req.headers.cookie", "req.headers.authorization", 'req.headers["cf-access-jwt-assertion"]', "password", "*.password", "passwd", "otp", "*.otp", "sid", "_sid"],
+        censor: "[redacted]",
+      },
+    });
+
+  const app: FastifyInstance = Fastify({
+    loggerInstance: logger as unknown as FastifyBaseLogger,
+    // Fastify accepts a hop count at runtime; its typings omit number.
+    trustProxy: config.trustProxy as boolean | string[],
+    bodyLimit: 64 * 1024,
+    requestIdHeader: false,
+  });
+
+  const db = deps.db ?? openDb(join(config.DATA_DIR, "app.db"));
+  const audit = new Audit(db, logger.child({ module: "audit" }));
+  const crypto = config.SESSION_SECRET && config.SESSION_SECRET.length >= 32 ? new SessionCrypto(config.SESSION_SECRET) : null;
+  const sessions = crypto
+    ? new SessionStore(db, crypto, { idleMs: config.SESSION_IDLE_MINUTES * 60_000, absoluteMs: config.SESSION_ABSOLUTE_HOURS * 3_600_000 }, deps.now)
+    : null;
+  const dsm = config.dsmUrl
+    ? new DsmClient({
+        baseUrl: config.dsmUrl,
+        timeoutMs: config.DSM_REQUEST_TIMEOUT_MS,
+        logger,
+        caFile: config.DSM_CA_FILE,
+        rejectUnauthorized: config.DSM_TLS_REJECT_UNAUTHORIZED,
+        dispatcher: deps.dsmDispatcher,
+      })
+    : null;
+  const files = dsm ? new FileStation(dsm) : null;
+  const throttle = new LoginThrottle(config.ACCOUNT_LOCKOUT_THRESHOLD, config.ACCOUNT_LOCKOUT_MINUTES * 60_000, undefined, deps.now);
+  const cookieName = config.COOKIE_SECURE ? "__Host-sfm_session" : "sfm_session";
+  const cf =
+    config.cfAccessEnabled && config.CF_ACCESS_TEAM_DOMAIN && config.CF_ACCESS_AUD
+      ? new CfAccessVerifier(config.CF_ACCESS_TEAM_DOMAIN, config.CF_ACCESS_AUD, deps.cfJwks)
+      : null;
+
+  const services: Services = { config, dsm, files, sessions, crypto, audit, throttle, cookieName };
+
+  app.decorateRequest("edgeIdentity", null);
+  app.decorateRequest("appSession", null);
+
+  await app.register(cookie);
+  await app.register(helmet, {
+    contentSecurityPolicy: {
+      useDefaults: false,
+      directives: {
+        "default-src": ["'self'"],
+        "base-uri": ["'self'"],
+        "connect-src": ["'self'"],
+        "img-src": ["'self'", "data:", "blob:"],
+        "media-src": ["'self'", "blob:"],
+        "style-src": ["'self'", "'unsafe-inline'"],
+        "script-src": ["'self'"],
+        "font-src": ["'self'", "data:"],
+        "object-src": ["'none'"],
+        "frame-ancestors": ["'none'"],
+        "form-action": ["'self'"],
+      },
+    },
+    strictTransportSecurity: config.COOKIE_SECURE ? { maxAge: 15552000, includeSubDomains: false } : false,
+    crossOriginEmbedderPolicy: false,
+    referrerPolicy: { policy: "same-origin" },
+  });
+  await app.register(rateLimit, { global: false });
+
+  // --- Edge gate: Cloudflare Access (only when configured) -----------------
+  app.addHook("onRequest", async (req) => {
+    if (!cf || !req.url.startsWith("/api/")) return;
+    const token = (req.headers["cf-access-jwt-assertion"] as string | undefined) ?? req.cookies?.["CF_Authorization"];
+    req.edgeIdentity = await cf.verify(token);
+  });
+
+  // --- CSRF / cross-site request defence -----------------------------------
+  // 1. SameSite=Strict cookie. 2. Mutating requests must carry a custom header
+  // (forces a CORS preflight, which we never grant). 3. Origin, when present,
+  // must match. 4. Authenticated mutations also need the session-bound token.
+  app.addHook("onRequest", async (req) => {
+    if (!req.url.startsWith("/api/") || ["GET", "HEAD", "OPTIONS"].includes(req.method)) return;
+    const origin = req.headers.origin;
+    if (origin && origin !== expectedOrigin(req, config.publicOrigin)) {
+      audit.record({ event: "csrf_rejected", outcome: "failure", ip: req.ip, detail: "origin mismatch" });
+      throw new AppError("CSRF_FAILED", "Cross-site request blocked.");
+    }
+    if (!req.headers["x-csrf-token"]) {
+      audit.record({ event: "csrf_rejected", outcome: "failure", ip: req.ip, detail: "missing token header" });
+      throw new AppError("CSRF_FAILED", "Missing CSRF token.");
+    }
+  });
+
+  // --- Errors ----------------------------------------------------------------
+  app.setErrorHandler(async (err, req, reply) => {
+    if (err instanceof AppError) {
+      if (err.code === "SESSION_EXPIRED" && req.appSession && sessions) {
+        sessions.destroy(req.appSession.id);
+        clearSessionCookie(reply, cookieName, config.COOKIE_SECURE);
+        audit.record({ event: "session_expired", outcome: "failure", username: req.appSession.username, ip: req.ip, detail: `dsm code ${err.dsmCode ?? "n/a"}` });
+      }
+      if (err.code === "FORBIDDEN" && req.appSession) {
+        audit.record({ event: "access_denied", outcome: "failure", username: req.appSession.username, ip: req.ip, detail: `${req.method} ${req.routeOptions.url ?? ""} dsm ${err.dsmCode ?? "n/a"}` });
+      }
+      if (err.status >= 500) req.log.warn({ err: safeErr(err) }, "request failed");
+      return reply.status(err.status).send({ error: { code: err.code, message: err.message } });
+    }
+    if (err instanceof ZodError) {
+      return reply.status(400).send({ error: { code: "INVALID_REQUEST", message: err.issues.map((i) => i.message).join("; ") } });
+    }
+    const status = (err as { statusCode?: number }).statusCode;
+    if (status === 429) {
+      audit.record({ event: "rate_limited", outcome: "failure", ip: req.ip, detail: req.url.split("?")[0] });
+      return reply.status(429).send({ error: { code: "TOO_MANY_ATTEMPTS", message: "Too many requests. Please wait a minute and try again." } });
+    }
+    if (status && status >= 400 && status < 500) {
+      return reply.status(status).send({ error: { code: "INVALID_REQUEST", message: "Invalid request." } });
+    }
+    req.log.error({ err: safeErr(err) }, "unhandled error");
+    return reply.status(500).send({ error: { code: "INTERNAL", message: "Something went wrong." } });
+  });
+
+  // --- Routes ------------------------------------------------------------------
+  app.get("/healthz", async () => ({ status: "ok" }));
+  await app.register(systemRoutes(services), { prefix: "/api/system" });
+  await app.register(authRoutes(services), { prefix: "/api/auth" });
+  await app.register(fileRoutes(services), { prefix: "/api/files" });
+
+  // --- Static frontend (production) -----------------------------------------
+  const staticDir = config.STATIC_DIR ? resolve(config.STATIC_DIR) : null;
+  if (staticDir && existsSync(join(staticDir, "index.html"))) {
+    await app.register(fastifyStatic, { root: staticDir, wildcard: false, index: false, maxAge: "1h" });
+    app.setNotFoundHandler((req, reply) => {
+      if (req.method === "GET" && !req.url.startsWith("/api/")) {
+        return reply.header("cache-control", "no-cache").sendFile("index.html");
+      }
+      return reply.status(404).send({ error: { code: "NOT_FOUND", message: "Not found." } });
+    });
+  } else {
+    app.setNotFoundHandler((_req, reply) => reply.status(404).send({ error: { code: "NOT_FOUND", message: "Not found." } }));
+  }
+
+  // --- Housekeeping: expire sessions and log them out of DSM ----------------
+  if (sessions && dsm) {
+    const timer = setInterval(() => {
+      try {
+        for (const s of sessions.sweep()) {
+          if (s.dsm) void dsm.logout(s.dsm);
+          audit.record({ event: "session_expired", outcome: "success", username: s.username, detail: "swept" });
+        }
+        audit.prune();
+      } catch (err) {
+        logger.error({ err: safeErr(err) }, "session sweep failed");
+      }
+    }, 5 * 60_000);
+    timer.unref();
+    app.addHook("onClose", async () => clearInterval(timer));
+  }
+  app.addHook("onClose", async () => {
+    if (!deps.db) db.$client.close();
+  });
+
+  return { app, services };
+}
+
+function expectedOrigin(req: FastifyRequest, configured: string | null): string {
+  if (configured) return configured;
+  return `${req.protocol}://${req.host}`;
+}
+
+export function setSessionCookie(reply: FastifyReply, name: string, value: string, secure: boolean, maxAgeSec: number): void {
+  reply.setCookie(name, value, { httpOnly: true, secure, sameSite: "strict", path: "/", maxAge: maxAgeSec });
+}
+
+export function clearSessionCookie(reply: FastifyReply, name: string, secure: boolean): void {
+  reply.clearCookie(name, { httpOnly: true, secure, sameSite: "strict", path: "/" });
+}
