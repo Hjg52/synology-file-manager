@@ -27,7 +27,7 @@ What the automated tests cover (against a **fake DSM** that implements the docum
 
 **These do not prove that real DSM enforces permissions.** That is what the live tests below are for.
 
-## Live tests on the DS223: NOT YET RUN
+## Live tests on the DS223: in progress
 
 Run after deploying (see DEPLOYMENT.md). Prepare two DSM accounts:
 - **Account A** with read access to some folder, e.g. `/Family/Finance`.
@@ -40,7 +40,7 @@ node scripts/live-permission-test.mjs --url http://<nas-ip>:8090 \
 
 | # | Check | Result |
 |---|---|---|
-| L1 | App reaches DSM; required APIs discovered (record versions) | pending |
+| L1 | App reaches DSM; required APIs discovered (record versions) | **Pass** 2026-12-14 via Docker gateway. DSM offers Auth max v7 (app uses v6, `entry.cgi`); Info v2, List v2, Download v2, Upload v3, CreateFolder v2, Rename v2, CopyMove v3, Delete v2, Search v2, Sharing v3, Thumb v3 |
 | L2 | Wrong password rejected | pending |
 | L3 | Account A signs in; shares listed | pending |
 | L4 | Account A opens restricted folder and downloads file | pending |
@@ -55,3 +55,9 @@ node scripts/live-permission-test.mjs --url http://<nas-ip>:8090 \
 | L13 | Download via POST works on installed DSM; Range support (INFO line) | pending |
 | L14 | Container memory at idle and while downloading a multi-GB file (Container Manager > Container > Details) | pending |
 | L15 | Through Cloudflare: Access login, then DSM login; LAN request without Access JWT is rejected when Access validation is on | pending (manual) |
+
+### Deployment issues found and fixed on first deploy (2026-12-14)
+1. `cpus:` limit refused by DSM kernel ("NanoCPUs can not be set") → removed.
+2. Root-owned bind-mounted `./data` → SQLite "unable to open database file" restart loop → named volume.
+3. Container could not reach the NAS's LAN IP (connect timeout, even with firewall rule) → DSM via bridge gateway, subnet pinned.
+4. SSH rebuild without `-p <project>` left the old container running → documented.

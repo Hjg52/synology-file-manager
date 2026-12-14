@@ -34,3 +34,10 @@ Never render NAS content inline on the app origin (stored-XSS risk via uploaded 
 
 ### TD-011 Client-side "filter this folder" instead of search (2026-12-14)
 Real search (`SYNO.FileStation.Search`) is asynchronous task-based on DSM and belongs in phase 3. The prototype offers an honest "Filter this folder" over loaded items.
+
+### TD-012 Synology deployment fixes (2026-12-14)
+Found on the first real DS223 deploy:
+- `cpus`/`pids_limit` removed: DSM's kernel lacks CFS quota support ("NanoCPUs can not be set"). `cpu_shares` used instead.
+- App data moved to a named volume: the bind-mounted `./data` was created root-owned and SQLite (uid 1000) couldn't open it.
+- A container can't reach the NAS's own LAN IP (connect timeout, even with a DSM firewall allow rule), but can reach DSM via the bridge gateway. The compose network subnet is pinned (`172.29.223.0/24`) so `DSM_URL=http://172.29.223.1:5000` is stable across rebuilds. Chosen over host networking to keep network isolation.
+- Rebuild over SSH must use `-p <Container Manager project name>`; otherwise the fixed `container_name` clashes and the old container keeps running.
