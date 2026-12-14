@@ -55,7 +55,7 @@ Status: desk research complete (14 Dec 2026). Nothing here has yet been confirme
 
 ## 5. Networking and Cloudflare
 
-- The container reaches DSM on the same NAS via the Docker bridge gateway (pinned to `172.29.223.1`). Confirmed live: the NAS's own LAN IP times out from a container; the gateway works (SYNO.API.Auth maxVersion 7 at `entry.cgi`). **DSM ports are never exposed publicly.**
+- The container reaches DSM on the same NAS via the Docker bridge gateway (pinned to `10.223.0.1`). Confirmed live: the NAS's own LAN IP times out from a container; the gateway works (SYNO.API.Auth maxVersion 7 at `entry.cgi`). **DSM ports are never exposed publicly.**
 - **Every DSM login comes from the container's IP.** DSM auto-block (Control Panel > Security > Protection) counts failures per IP, so a brute-force attempt could block the container and lock *everyone* out. Mitigation implemented: per-IP rate limit and per-account lockout in the app that trip before DSM's default thresholds. Do **not** add the container IP to DSM's allow list (that disables protection).
 - Cloudflare Tunnel: add a public hostname (e.g. `files.example.com`) to the existing tunnel pointing at `http://<nas>:8090` (cloudflared on host) or `http://synology-file-manager:8080` (cloudflared container on the same Docker network).
 - Cloudflare Access: validate the `Cf-Access-Jwt-Assertion` JWT against `https://<team>.cloudflareaccess.com/cdn-cgi/access/certs`, checking issuer and the application **AUD** tag. Implemented; an Access identity is only an edge gate, never a substitute for DSM login. The Access identity is bound to the app session so a cookie can't be replayed under another Access user.

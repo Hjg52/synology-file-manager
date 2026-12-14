@@ -34,7 +34,7 @@
 - Always set `CF_ACCESS_TEAM_DOMAIN` and `CF_ACCESS_AUD` in production.
 - Keep `COOKIE_SECURE=true` (default) behind Cloudflare.
 - Bind the container port to `127.0.0.1` (default) unless cloudflared runs elsewhere on your LAN.
-- Prefer verifying DSM's certificate (`DSM_CA_FILE`); `http://172.29.223.1:5000` (the pinned Docker gateway, i.e. the NAS) is acceptable because traffic never leaves the NAS.
+- Prefer verifying DSM's certificate (`DSM_CA_FILE`); `http://10.223.0.1:5000` (the pinned Docker gateway, i.e. the NAS) is acceptable because traffic never leaves the NAS.
 - Never allow-list the container IP in DSM auto-block.
 - Run `npm audit --omit=dev` before each release (CI does this).
 

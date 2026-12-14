@@ -39,7 +39,7 @@ Real search (`SYNO.FileStation.Search`) is asynchronous task-based on DSM and be
 Found on the first real DS223 deploy:
 - `cpus`/`pids_limit` removed: DSM's kernel lacks CFS quota support ("NanoCPUs can not be set"). `cpu_shares` used instead.
 - App data moved to a named volume: the bind-mounted `./data` was created root-owned and SQLite (uid 1000) couldn't open it.
-- A container can't reach the NAS's own LAN IP (connect timeout, even with a DSM firewall allow rule), but can reach DSM via the bridge gateway. The compose network subnet is pinned (`172.29.223.0/24`) so `DSM_URL=http://172.29.223.1:5000` is stable across rebuilds. Chosen over host networking to keep network isolation.
+- A container can't reach the NAS's own LAN IP (connect timeout, even with a DSM firewall allow rule), but can reach DSM via the bridge gateway. The compose network subnet is pinned (`10.223.0.0/24`) so `DSM_URL=http://10.223.0.1:5000` is stable across rebuilds. Chosen over host networking to keep network isolation.
 - Rebuild over SSH must use `-p <Container Manager project name>`; otherwise the fixed `container_name` clashes and the old container keeps running.
 
 ### TD-013 No SynoToken for server-side DSM sessions (2026-12-14)

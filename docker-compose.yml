@@ -51,13 +51,14 @@ volumes:
 
 networks:
   # Fixed subnet so the bridge gateway (= the NAS itself, as seen from the
-  # container) is always 172.29.223.1. On Synology the container can't reach
-  # the NAS's own LAN IP, but it can reach DSM via this gateway:
-  #   DSM_URL=http://172.29.223.1:5000
-  # Change both if this subnet clashes with something on your network.
+  # container) has a stable address. On Synology the container can't reach
+  # the NAS's own LAN IP, but it can reach DSM via this gateway, so set
+  #   DSM_URL=http://<APP_GATEWAY>:5000
+  # The default sits outside Docker's automatic 172.17-31.x / 192.168.x pools.
+  # If it overlaps something, set APP_SUBNET and APP_GATEWAY in .env.
   app:
     driver: bridge
     ipam:
       config:
-        - subnet: 172.29.223.0/24
-          gateway: 172.29.223.1
+        - subnet: ${APP_SUBNET:-10.223.0.0/24}
+          gateway: ${APP_GATEWAY:-10.223.0.1}

@@ -11,7 +11,7 @@ Create a folder such as `/volume1/docker/synology-file-manager` and put the repo
 ## 2. Configure
 1. Copy `.env.example` to `.env` in that folder.
 2. Generate a secret on any computer: `openssl rand -base64 48`, and paste it as `SESSION_SECRET`.
-3. Set `DSM_URL=http://172.29.223.1:5000`. That is the gateway of the Docker network pinned in `docker-compose.yml`, i.e. the NAS itself as seen from the container, so traffic never leaves the NAS. **Don't use the NAS's LAN IP**: on the DS223 a container's connection to the NAS's own LAN IP times out, even with a firewall allow rule. If DSM's firewall is on, allow `172.16.0.0/12` (covers the Docker subnet) to ports 5000/5001. If `172.29.223.0/24` clashes with your network, change the subnet in `docker-compose.yml` and `DSM_URL` together.
+3. Set `DSM_URL=http://10.223.0.1:5000`. That is the gateway of the Docker network pinned in `docker-compose.yml`, i.e. the NAS itself as seen from the container, so traffic never leaves the NAS. **Don't use the NAS's LAN IP**: on the DS223 a container's connection to the NAS's own LAN IP times out, even with a firewall allow rule. If DSM's firewall is on, allow `10.223.0.0/24` to ports 5000/5001. If you get "Pool overlaps with other one", pick another free subnet: list used ones with `sudo docker network inspect $(sudo docker network ls -q) -f '{{.Name}} {{range .IPAM.Config}}{{.Subnet}}{{end}}'`, then set `APP_SUBNET`, `APP_GATEWAY` and `DSM_URL` in `.env` together.
 4. Set `PUBLIC_ORIGIN=https://files.<your-domain>`.
 5. Set `CF_ACCESS_TEAM_DOMAIN` (e.g. `yourteam.cloudflareaccess.com`) and `CF_ACCESS_AUD` (Zero Trust dashboard > Access > Applications > your app > Overview > *Application Audience (AUD) Tag*).
 6. App data (SQLite) lives in a Docker named volume (`app-data`), which Docker creates writable for the app's user. No folder setup is needed. (If you switch to a bind-mounted folder, it must be owned by uid 1000.)
@@ -22,7 +22,7 @@ Container Manager > **Project** > Create > path = the folder above > "Use existi
 ## 4. Connect to the existing Cloudflare Tunnel
 In Zero Trust > Networks > Tunnels > *your tunnel* > Public Hostname > Add:
 - Subdomain `files`, domain `<your-domain>`.
-- Service: `HTTP` → `localhost:8090` if cloudflared runs on the NAS (package, or container with host networking). If cloudflared runs in a bridge-networked container, use `http://172.29.223.1:8090` with `HOST_BIND=0.0.0.0`.
+- Service: `HTTP` → `localhost:8090` if cloudflared runs on the NAS (package, or container with host networking). If cloudflared runs in a bridge-networked container, use `http://10.223.0.1:8090` with `HOST_BIND=0.0.0.0`.
 
 Then in Access > Applications, add a self-hosted application for `files.<your-domain>` with your policy (e.g. your email). Copy its AUD tag into `.env` and restart the project.
 
