@@ -127,4 +127,8 @@ export const endpoints = {
       `/api/files/list?${new URLSearchParams({ path: p.path, offset: String(p.offset ?? 0), limit: String(p.limit ?? 200), sortBy: p.sortBy, sortDir: p.sortDir })}`,
     ),
   downloadUrl: (path: string) => `/api/files/download?${new URLSearchParams({ path })}`,
+  streamUrl: (path: string) => `/api/files/stream?${new URLSearchParams({ path })}`,
+  /** `v` (file mtime) busts the browser cache when a file changes. */
+  thumbUrl: (path: string, size: "small" | "medium" | "large", v?: number) =>
+    `/api/files/thumb?${new URLSearchParams({ path, size, ...(v ? { v: String(v) } : {}) })}`,
 };

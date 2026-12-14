@@ -44,3 +44,6 @@ Found on the first real DS223 deploy:
 
 ### TD-013 No SynoToken for server-side DSM sessions (2026-12-14)
 Live DS223 returned 119 on the first File Station call after a login that requested a SynoToken (token sent in POST body). Since our sessions are `format=sid`, server-to-server, and the sid never reaches a browser, DSM's cookie-CSRF token adds nothing; we stop requesting it. If a token is ever present it goes in `X-SYNO-TOKEN`. The fake DSM now reproduces the live behaviour, with a regression test.
+
+### TD-014 Inline media viewer (2026-12-14)
+Pictures, video and audio open in a full-screen viewer and stream from `/api/files/stream` (no full download first). Inline rendering is limited to an allow-list of non-scriptable types; the Content-Type comes from our table (never DSM or file bytes); responses carry `Content-Security-Policy: sandbox; default-src 'none'` and `nosniff`. Range: DSM doesn't document Range for Download, so if DSM returns the full file the backend skips to the requested offset itself (one chunk in memory), keeping seeking working. HEIC/RAW are shown via DSM's large thumbnail. Thumbnails come from `SYNO.FileStation.Thumb` (DSM generates them; videos only get thumbnails in `photo`/home folders per Synology docs), cached privately in the browser for an hour with the file mtime in the URL, and capped at 4 concurrent DSM jobs.

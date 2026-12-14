@@ -1,0 +1,82 @@
+/**
+ * Which NAS files may be rendered inline in the browser, and with what type.
+ *
+ * Everything else is download-only. Types that can carry script (SVG, HTML,
+ * XML, PDF for now) are deliberately absent: inline responses are served from
+ * our own origin, so a scriptable type would be stored XSS. The Content-Type
+ * always comes from this table, never from DSM or the file's bytes.
+ */
+const INLINE: Record<string, string> = {
+  // images
+  jpg: "image/jpeg",
+  jpeg: "image/jpeg",
+  png: "image/png",
+  gif: "image/gif",
+  webp: "image/webp",
+  avif: "image/avif",
+  bmp: "image/bmp",
+  // video
+  mp4: "video/mp4",
+  m4v: "video/mp4",
+  mov: "video/quicktime",
+  webm: "video/webm",
+  mkv: "video/x-matroska",
+  ogv: "video/ogg",
+  // audio
+  mp3: "audio/mpeg",
+  m4a: "audio/mp4",
+  aac: "audio/aac",
+  wav: "audio/wav",
+  flac: "audio/flac",
+  ogg: "audio/ogg",
+  opus: "audio/ogg",
+};
+
+/** Files DSM can make thumbnails for (images incl. HEIC/RAW, and videos). */
+const THUMBABLE = new Set([
+  ...["jpg", "jpeg", "png", "gif", "webp", "avif", "bmp", "tif", "tiff", "heic", "heif"],
+  ...["cr2", "cr3", "nef", "arw", "dng", "raf", "orf", "rw2"],
+  ...["mp4", "m4v", "mov", "webm", "mkv", "avi", "wmv", "mpg", "mpeg", "m2ts", "mts", "3gp"],
+]);
+
+export function extOf(path: string): string {
+  const name = path.slice(path.lastIndexOf("/") + 1);
+  const i = name.lastIndexOf(".");
+  return i > 0 ? name.slice(i + 1).toLowerCase() : "";
+}
+
+export function inlineType(path: string): string | null {
+  return INLINE[extOf(path)] ?? null;
+}
+
+export function canThumb(path: string): boolean {
+  return THUMBABLE.has(extOf(path));
+}
+
+/** Parse a single `bytes=` range. Returns null for absent/unsupported forms (incl. suffix and multi-ranges). */
+export function parseRange(header: string | undefined): { start: number; end?: number } | null {
+  if (!header) return null;
+  const m = /^bytes=(\d+)-(\d*)$/.exec(header.trim());
+  if (!m) return null;
+  const start = Number(m[1]);
+  const end = m[2] ? Number(m[2]) : undefined;
+  if (!Number.isSafeInteger(start) || (end !== undefined && (!Number.isSafeInteger(end) || end < start))) return null;
+  return { start, end };
+}
+
+/** Small async semaphore to cap concurrent DSM work (thumbnails) on a DS223. */
+export class Semaphore {
+  private active = 0;
+  private readonly queue: (() => void)[] = [];
+  constructor(private readonly max: number) {}
+  async run<T>(fn: () => Promise<T>): Promise<T> {
+    if (this.active >= this.max) await new Promise<void>((r) => this.queue.push(r));
+    this.active++;
+    try {
+      return await fn();
+    } finally {
+      this.active--;
+      this.queue.shift()?.();
+    }
+  }
+}

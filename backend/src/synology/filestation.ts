@@ -110,6 +110,11 @@ export class FileStation {
     return { items: (d.files ?? []).map(normalise), total: d.total ?? 0, offset: d.offset ?? opts.offset };
   }
 
+  /** DSM-generated thumbnail (JPEG). Works for images, and for videos DSM has indexed. */
+  thumb(session: DsmSession, path: string, size: "small" | "medium" | "large"): Promise<DsmStreamResponse> {
+    return this.dsm.stream("SYNO.FileStation.Thumb", "get", { path: j(path), size: j(size) }, session);
+  }
+
   /** Stream a single file. Range is forwarded so media can seek later. */
   download(session: DsmSession, path: string, range?: string): Promise<DsmStreamResponse> {
     return this.dsm.stream(

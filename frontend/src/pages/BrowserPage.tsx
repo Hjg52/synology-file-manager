@@ -2,13 +2,16 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import {
-  ArrowDown, ArrowUp, ChevronRight, Download, FolderOpen, HardDrive, Info, LayoutGrid, List, LogOut, Menu, Monitor, MoreHorizontal, Moon, RefreshCw, Search, Sun, X,
+  ArrowDown, ArrowUp, ChevronRight, Download, FolderOpen, HardDrive, Info, LayoutGrid, List, LogOut, Menu, Monitor, MoreHorizontal, Play, Eye, Moon, RefreshCw, Search, Sun, X,
 } from "lucide-react";
 import { ApiError, endpoints, type FileItem, type SortBy, type SortDir } from "../api/client";
 import { useAuth } from "../lib/auth";
 import { useTheme, type ThemePref } from "../lib/theme";
 import { formatBytes, formatDate, formatDateFull, pathCrumbs, pathFromRoute, routeForPath } from "../lib/format";
 import { FileIcon, fileKind } from "../components/FileIcon";
+import { GridThumb, ListThumb } from "../components/Thumb";
+import { Viewer } from "../components/Viewer";
+import { mediaKind } from "../lib/media";
 import { Button, IconButton, Logo } from "../components/ui";
 
 const PAGE = 200;
@@ -25,6 +28,7 @@ export function BrowserPage() {
   const [selected, setSelected] = useState<string | null>(null);
   const [details, setDetails] = useState<FileItem | null>(null);
   const [menu, setMenu] = useState<{ item: FileItem; x: number; y: number } | null>(null);
+  const [viewing, setViewing] = useState<string | null>(null);
   const filterRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => localStorage.setItem("view", view), [view]);
@@ -33,6 +37,7 @@ export function BrowserPage() {
     setSelected(null);
     setDetails(null);
     setNavOpen(false);
+    setViewing(null);
   }, [path]);
 
   const shares = useQuery({ queryKey: ["shares"], queryFn: endpoints.shares });
@@ -58,9 +63,12 @@ export function BrowserPage() {
   const loading = path === null ? shares.isLoading : listing.isLoading;
   const error = (path === null ? shares.error : listing.error) as ApiError | null;
 
+  const viewable = useMemo(() => items.filter((i) => mediaKind(i.name, i.isDir)), [items]);
+
   const open = useCallback(
     (item: FileItem) => {
       if (item.isDir) navigate(routeForPath(item.path));
+      else if (mediaKind(item.name, item.isDir)) setViewing(item.path);
       else download(item);
     },
     [navigate],
@@ -69,6 +77,7 @@ export function BrowserPage() {
   // Keyboard: arrows move, Enter opens, Backspace goes up, "/" filters, "i" details.
   useEffect(() => {
     function onKey(e: KeyboardEvent) {
+      if (viewing) return;
       const target = e.target as HTMLElement;
       const typing = target.tagName === "INPUT" || target.tagName === "TEXTAREA";
       if (e.key === "Escape") {
@@ -103,7 +112,7 @@ export function BrowserPage() {
     }
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [items, selected, open, path, navigate]);
+  }, [items, selected, open, path, navigate, viewing]);
 
   useEffect(() => {
     if (!menu) return;
@@ -260,9 +269,11 @@ export function BrowserPage() {
           y={menu.y}
           item={menu.item}
           onOpen={() => open(menu.item)}
+          onDownload={() => download(menu.item)}
           onDetails={() => setDetails(menu.item)}
         />
       )}
+      {viewing && viewable.length > 0 && <Viewer items={viewable} startPath={viewing} onClose={() => setViewing(null)} />}
     </div>
   );
 }
@@ -357,7 +368,7 @@ function FileTable({ items, selected, onSelect, onOpen, onMenu, sort, onSort, so
             >
               <td className="border-b border-line py-1.5 pl-5 pr-3">
                 <span className="flex min-w-0 items-center gap-3">
-                  <FileIcon name={item.name} isDir={item.isDir} />
+                  <ListThumb item={item} />
                   <span className="truncate text-ink" title={item.name}>
                     {item.name}
                   </span>
@@ -387,7 +398,7 @@ function FileTable({ items, selected, onSelect, onOpen, onMenu, sort, onSort, so
 
 function FileGrid({ items, selected, onSelect, onOpen, onMenu }: ItemHandlers) {
   return (
-    <ul className="grid grid-cols-[repeat(auto-fill,minmax(132px,1fr))] gap-2 p-4 md:p-5" role="listbox" aria-label="Files">
+    <ul className="grid grid-cols-[repeat(auto-fill,minmax(150px,1fr))] gap-2 p-4 md:p-5" role="listbox" aria-label="Files">
       {items.map((item) => {
         const sel = item.path === selected;
         return (
@@ -396,18 +407,20 @@ function FileGrid({ items, selected, onSelect, onOpen, onMenu }: ItemHandlers) {
             id={rowId(item.path)}
             role="option"
             aria-selected={sel}
-            className={`flex cursor-default select-none flex-col items-center gap-2.5 rounded-xl border px-2 pb-3 pt-5 text-center ${
+            className={`flex cursor-default select-none flex-col gap-2 rounded-xl border p-1.5 pb-2.5 ${
               sel ? "border-accent/40 bg-accent-soft" : "border-transparent hover:bg-surface-2/70"
             }`}
             onClick={(e) => (e.stopPropagation(), onSelect(item.path))}
             onDoubleClick={() => onOpen(item)}
             onContextMenu={(e) => (e.preventDefault(), onMenu(item, e.clientX, e.clientY))}
           >
-            <FileIcon name={item.name} isDir={item.isDir} size="lg" />
-            <span className="line-clamp-2 w-full break-words text-[13px] leading-snug text-ink" title={item.name}>
-              {item.name}
+            <GridThumb item={item} />
+            <span className="px-1">
+              <span className="line-clamp-2 break-words text-[13px] leading-snug text-ink" title={item.name}>
+                {item.name}
+              </span>
+              <span className="tabular mt-0.5 block text-[11.5px] text-ink-3">{item.isDir ? formatDate(item.modifiedAt) : formatBytes(item.size)}</span>
             </span>
-            <span className="tabular -mt-1.5 text-[11.5px] text-ink-3">{item.isDir ? formatDate(item.modifiedAt) : formatBytes(item.size)}</span>
           </li>
         );
       })}
@@ -415,15 +428,24 @@ function FileGrid({ items, selected, onSelect, onOpen, onMenu }: ItemHandlers) {
   );
 }
 
-function ContextMenu({ x, y, item, onOpen, onDetails }: { x: number; y: number; item: FileItem; onOpen: () => void; onDetails: () => void }) {
+function ContextMenu({ x, y, item, onOpen, onDownload, onDetails }: { x: number; y: number; item: FileItem; onOpen: () => void; onDownload: () => void; onDetails: () => void }) {
   const left = Math.min(x, window.innerWidth - 210);
-  const top = Math.min(y, window.innerHeight - 110);
+  const top = Math.min(y, window.innerHeight - 150);
   const btn = "flex w-full items-center gap-2.5 rounded-md px-2.5 py-1.5 text-left text-[13px] text-ink hover:bg-surface-2";
+  const media = mediaKind(item.name, item.isDir);
   return (
     <div role="menu" className="fixed z-50 w-52 rounded-xl border border-line bg-surface p-1 shadow-pop" style={{ left, top }}>
-      <button role="menuitem" className={btn} onClick={onOpen} autoFocus>
-        {item.isDir ? <FolderOpen size={15} /> : <Download size={15} />} {item.isDir ? "Open" : "Download"}
-      </button>
+      {(item.isDir || media) && (
+        <button role="menuitem" className={btn} onClick={onOpen} autoFocus>
+          {item.isDir ? <FolderOpen size={15} /> : media === "video" || media === "audio" ? <Play size={15} /> : <Eye size={15} />}
+          {item.isDir ? "Open" : media === "video" || media === "audio" ? "Play" : "View"}
+        </button>
+      )}
+      {!item.isDir && (
+        <button role="menuitem" className={btn} onClick={onDownload} autoFocus={!media}>
+          <Download size={15} /> Download
+        </button>
+      )}
       <button role="menuitem" className={btn} onClick={onDetails}>
         <Info size={15} /> Properties
       </button>

@@ -36,6 +36,7 @@ export const SUPPORTED_VERSIONS: Record<string, [number, number]> = {
   "SYNO.FileStation.Info": [1, 2],
   "SYNO.FileStation.List": [1, 2],
   "SYNO.FileStation.Download": [1, 2],
+  "SYNO.FileStation.Thumb": [1, 2],
 };
 
 /** APIs we look up during discovery (some are for later phases; shown in diagnostics). */

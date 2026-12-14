@@ -31,7 +31,12 @@ const TREE: Record<string, Entry[]> = {
     { name: "private", isdir: true },
   ],
   "/docs/private": [{ name: "salary.xlsx", isdir: false, size: 2, content: "xx" }],
-  "/media": [],
+  "/media": [
+    { name: "clip.mp4", isdir: false, size: 26, content: "abcdefghijklmnopqrstuvwxyz" },
+    { name: "photo.jpg", isdir: false, size: 8, content: "JPEGDATA" },
+    { name: "phone.heic", isdir: false, size: 4, content: "HEIC" },
+    { name: "evil.svg", isdir: false, size: 30, content: "<svg onload=alert(1)></svg>" },
+  ],
 };
 
 const USERS: Record<string, { password: string; shares: string[]; otp?: string }> = {
@@ -54,6 +59,11 @@ export class FakeDsm {
   /** Override API map for discovery tests. */
   apiOverride: Record<string, unknown> | null = null;
   authMaxVersion = 7;
+  /** Whether Download honours HTTP Range (undocumented; unknown on real DSM). */
+  honourRange = true;
+  thumbRequests = 0;
+  /** Dev only: real image bytes for screenshots. */
+  assetFor?: (path: string) => Buffer | undefined;
 
   async start(): Promise<void> {
     this.server = createServer((req, res) => void this.handle(req, res));
@@ -99,6 +109,7 @@ export class FakeDsm {
           "SYNO.FileStation.Info": fsApi,
           "SYNO.FileStation.List": fsApi,
           "SYNO.FileStation.Download": fsApi,
+          "SYNO.FileStation.Thumb": { path: "entry.cgi", minVersion: 1, maxVersion: 3 },
         },
       });
     }
@@ -164,13 +175,41 @@ export class FakeDsm {
       const entry = TREE[dir]?.find((e) => e.name === p.slice(p.lastIndexOf("/") + 1));
       if (!allowed(p)) return fail(407);
       if (!entry || entry.isdir) return fail(408);
+      const body = this.assetFor?.(p) ?? Buffer.from(entry.content ?? "");
+      const m = /^bytes=(\d+)-(\d*)$/.exec(String(req.headers.range ?? ""));
+      if (m && this.honourRange) {
+        const start = Number(m[1]);
+        const end = m[2] ? Math.min(Number(m[2]), body.length - 1) : body.length - 1;
+        res.writeHead(206, {
+          "content-type": "application/octet-stream",
+          "content-length": String(end - start + 1),
+          "content-range": `bytes ${start}-${end}/${body.length}`,
+          "content-disposition": `attachment; filename="${entry.name}"`,
+        });
+        return res.end(body.subarray(start, end + 1));
+      }
       res.writeHead(200, {
         "content-type": "application/octet-stream",
-        "content-length": String(Buffer.byteLength(entry.content ?? "")),
+        "content-length": String(body.length),
         "content-disposition": `attachment; filename="${entry.name}"`,
         "x-internal-dsm": "should-not-leak",
       });
-      return res.end(entry.content ?? "");
+      return res.end(body);
+    }
+    if (api === "SYNO.FileStation.Thumb" && method === "get") {
+      const p = JSON.parse(params.get("path") ?? '""') as string;
+      if (!allowed(p)) return fail(407);
+      const dir = p.slice(0, p.lastIndexOf("/"));
+      const entry = TREE[dir]?.find((e) => e.name === p.slice(p.lastIndexOf("/") + 1));
+      if (!entry) {
+        res.writeHead(404);
+        return res.end();
+      }
+      this.thumbRequests++;
+      const asset = this.assetFor?.(p);
+      res.writeHead(200, { "content-type": "image/jpeg" });
+      if (asset) return res.end(asset);
+      return res.end(`THUMB:${JSON.parse(params.get("size") ?? '"small"')}:${entry.name}`);
     }
     return fail(103);
   }

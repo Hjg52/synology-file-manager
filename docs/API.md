@@ -15,6 +15,9 @@ Mutating requests (`POST`) must send `X-CSRF-Token` (the value from `/api/auth/s
 | GET | `/api/files/list` | cookie | Query: `path` (e.g. `/home/Photos`), `offset, limit, sortBy (name|size|mtime|type), sortDir`. |
 | GET | `/api/files/download` | cookie | Query: `path`. Streams the file as an attachment. Forwards `Range`. |
 
+| GET | `/api/files/stream` | cookie | Query: `path`. Inline media for the viewer (allow-listed image/video/audio types only; never SVG/HTML). Honours `Range` (passes DSM's 206 through, or slices the stream itself if DSM ignores Range). Sandboxed CSP. |
+| GET | `/api/files/thumb` | cookie | Query: `path`, `size` (`small`/`medium`/`large`), optional `v` (mtime cache-buster). DSM-generated JPEG via `SYNO.FileStation.Thumb`. Max 4 concurrent DSM thumbnail jobs. |
+
 `FileItem`: `{name, path, isDir, size?, modifiedAt? (unix s), createdAt?, ext?, access?: {read, write, delete}}`. `access` is DSM's ACL summary for display only; DSM re-checks every operation.
 
 Session-type failures return 401 `SESSION_EXPIRED` or `UNAUTHENTICATED`; permission failures return 403 `FORBIDDEN`.
