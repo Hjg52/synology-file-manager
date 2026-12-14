@@ -300,8 +300,14 @@ function describeNetworkError(err: unknown): string {
     case "ERR_TLS_CERT_ALTNAME_INVALID":
     case "CERT_HAS_EXPIRED":
       return `DSM's TLS certificate could not be verified (${code}). Provide DSM_CA_FILE, or see docs/DEPLOYMENT.md.`;
+    case "EHOSTUNREACH":
+    case "ENETUNREACH":
+      return "No route to DSM from the container. If DSM's firewall is on, allow the Docker subnet (e.g. 172.16.0.0/12) to reach DSM's port.";
+    case "ECONNRESET":
+    case "UND_ERR_SOCKET":
+      return "DSM closed the connection. Check that DSM_URL uses the right protocol for the port (http for 5000, https for 5001).";
     default:
-      return "Could not reach DSM.";
+      return `Could not reach DSM${code ? ` (${code})` : ""}.`;
   }
 }
 
