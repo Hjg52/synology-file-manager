@@ -25,7 +25,9 @@ services:
     volumes:
       # Application data ONLY (SQLite). NAS shares are never mounted:
       # all file access goes through the DSM File Station API as the signed-in user.
-      - ${APP_DATA_PATH:-./data}:/data
+      # A named volume is used so Docker creates it writable for the app's
+      # non-root user (uid 1000); a bind-mounted folder would need a manual chown.
+      - app-data:/data
     read_only: true
     tmpfs:
       - /tmp:size=64m
@@ -39,14 +41,12 @@ services:
     # is a relative weight that works on DSM (same as Container Manager's
     # "CPU priority"). pids_limit is also omitted for DSM kernel compatibility.
     cpu_shares: 512
-    logging:
-      driver: json-file
-      options:
-        max-size: "10m"
-        max-file: "3"
     healthcheck:
       test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8080/healthz').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
       interval: 30s
       timeout: 5s
       start_period: 15s
       retries: 3
+
+volumes:
+  app-data:

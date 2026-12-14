@@ -18,7 +18,7 @@ Create a folder such as `/volume1/docker/synology-file-manager` and put the repo
    If DSM's firewall is enabled, allow the Docker bridge subnet (usually `172.16.0.0/12`) to reach port 5000/5001.
 4. Set `PUBLIC_ORIGIN=https://files.<your-domain>`.
 5. Set `CF_ACCESS_TEAM_DOMAIN` (e.g. `yourteam.cloudflareaccess.com`) and `CF_ACCESS_AUD` (Zero Trust dashboard > Access > Applications > your app > Overview > *Application Audience (AUD) Tag*).
-6. Create the data folder and make it writable by the container user (uid 1000): via SSH `sudo mkdir -p /volume1/docker/synology-file-manager/data && sudo chown 1000:1000 /volume1/docker/synology-file-manager/data`.
+6. App data (SQLite) lives in a Docker named volume (`app-data`), which Docker creates writable for the app's user. No folder setup is needed. (If you switch to a bind-mounted folder, it must be owned by uid 1000.)
 
 ## 3. Start
 Container Manager > **Project** > Create > path = the folder above > "Use existing docker-compose.yml" > Build. The first build on the DS223 takes several minutes (it compiles the frontend). Then open `http://<nas-ip>:8090/setup` from the NAS itself or adjust `HOST_BIND` temporarily to check the connection page.
@@ -34,7 +34,7 @@ Then in Access > Applications, add a self-hosted application for `files.<your-do
 Pull the new code (or replace the files), then Container Manager > Project > *synology-file-manager* > Action > Build (or `docker compose up -d --build` over SSH). Migrations run automatically at start. Sessions survive restarts.
 
 ## 6. Backup and restore
-Only `data/app.db` holds state (sessions + audit log). Back it up with Hyper Backup, or stop the project and copy `data/`. Losing it only signs everyone out.
+Only `app.db` in the `app-data` volume holds state (sessions + audit log). Over SSH: `docker run --rm -v <project>_app-data:/data -v $PWD:/backup alpine cp /data/app.db /backup/` while the project is stopped. Losing it only signs everyone out.
 
 ## Resource notes
 Compose caps the container at 384 MB RAM and gives it a lower CPU priority (`cpu_shares: 512`). A hard CPU cap (`cpus:`) can't be used on DSM: its kernel lacks CFS quota support and the container fails to create with "NanoCPUs can not be set". Idle usage is expected around 60-90 MB. **[live]** measure on the DS223 and record in TEST_RESULTS.
