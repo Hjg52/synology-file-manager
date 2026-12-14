@@ -31,7 +31,18 @@ In Zero Trust > Networks > Tunnels > *your tunnel* > Public Hostname > Add:
 Then in Access > Applications, add a self-hosted application for `files.<your-domain>` with your policy (e.g. your email). Copy its AUD tag into `.env` and restart the project.
 
 ## 5. Update
-Pull the new code (or replace the files), then Container Manager > Project > *synology-file-manager* > Action > Build (or `docker compose up -d --build` over SSH). Migrations run automatically at start. Sessions survive restarts.
+1. Update the code in the project folder (`sudo git pull`, or copy a fresh ZIP from GitHub over it, keeping `.env`).
+2. Rebuild **under the same project name Container Manager uses** (shown in Container Manager > Project, e.g. `file-access`):
+   ```
+   cd /volume1/docker/synology-file-manager
+   sudo docker compose -p <project-name> up -d --build
+   sudo docker logs --tail 20 synology-file-manager
+   ```
+   Or in the UI: Project > *your project* > Action > Build.
+
+**Gotcha:** running plain `docker compose up` over SSH uses the folder name as the project name. Because the container has a fixed name (`synology-file-manager`), that clashes with the container Container Manager created, and the old container keeps running the old image. If that happens: `sudo docker rm -f synology-file-manager`, then the `-p <project-name>` command above. A healthy start logs `Server listening at http://...:8080`.
+
+Migrations run automatically at start. Sessions survive restarts.
 
 ## 6. Backup and restore
 Only `app.db` in the `app-data` volume holds state (sessions + audit log). Over SSH: `docker run --rm -v <project>_app-data:/data -v $PWD:/backup alpine cp /data/app.db /backup/` while the project is stopped. Losing it only signs everyone out.
