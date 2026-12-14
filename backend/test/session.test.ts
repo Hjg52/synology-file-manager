@@ -20,7 +20,7 @@ describe("session handling", () => {
   it("stores neither the raw cookie value nor the DSM sid in plaintext", async () => {
     const { cookie } = await login(h, "alice", "alice-pw");
     const sid = h.dsm.sidFor("alice")!;
-    const rows = h.db.select().from(sessions).all();
+    const rows = await h.db.select().from(sessions);
     expect(rows).toHaveLength(1);
     const dump = JSON.stringify(rows);
     expect(dump).not.toContain(sid);
@@ -37,6 +37,17 @@ describe("session handling", () => {
     expect(res.json().error.code).toBe("SESSION_EXPIRED");
     await new Promise((r) => setTimeout(r, 50)); // logout is fire-and-forget
     expect(h.dsm.sessions.has(sid)).toBe(false);
+  });
+
+  it("background sweep removes expired sessions and returns them for DSM logout", async () => {
+    await login(h, "alice", "alice-pw");
+    await login(h, "bob", "bob-pw");
+    expect(await h.services.sessions!.sweep()).toHaveLength(0);
+    h.clock.now += 31 * 60_000;
+    const swept = await h.services.sessions!.sweep();
+    expect(swept.map((s) => s.username).sort()).toEqual(["alice", "bob"]);
+    expect(swept.every((s) => s.dsm?.sid.startsWith("sid-"))).toBe(true);
+    expect(await h.services.sessions!.count()).toBe(0);
   });
 
   it("keeps active sessions alive but enforces the absolute lifetime", async () => {
@@ -59,7 +70,7 @@ describe("session handling", () => {
     expect(res.statusCode).toBe(401);
     expect(res.json().error.code).toBe("SESSION_EXPIRED");
     expect(res.cookies.find((c) => c.name === "__Host-sfm_session")?.value).toBe("");
-    expect(h.services.sessions!.count()).toBe(0);
+    expect(await h.services.sessions!.count()).toBe(0);
   });
 
   it("treats sessions as invalid if SESSION_SECRET changes", async () => {
@@ -67,7 +78,7 @@ describe("session handling", () => {
     const { SessionStore } = await import("../src/sessions/store.js");
     const { SessionCrypto } = await import("../src/sessions/crypto.js");
     const other = new SessionStore(h.db, new SessionCrypto("a-completely-different-secret-value-123456"), { idleMs: 1e9, absoluteMs: 1e9 });
-    expect(other.get(cookie).status).toBe("expired");
+    expect((await other.get(cookie)).status).toBe("expired");
   });
 
   it("replaces the previous session when signing in again in the same browser", async () => {
@@ -81,7 +92,7 @@ describe("session handling", () => {
       payload: { username: "bob", password: "bob-pw" },
     });
     expect(second.statusCode).toBe(200);
-    expect(h.services.sessions!.count()).toBe(1);
+    expect(await h.services.sessions!.count()).toBe(1);
     await new Promise((r) => setTimeout(r, 50));
     expect(h.dsm.sessions.has(firstSid)).toBe(false);
   });

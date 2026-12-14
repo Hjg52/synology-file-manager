@@ -12,7 +12,7 @@ export function requireSession(s: Services) {
       throw new AppError("NOT_CONFIGURED", "The app is not configured yet.");
     }
     const id = req.cookies[s.cookieName];
-    const lookup = s.sessions.get(id);
+    const lookup = await s.sessions.get(id);
     if (lookup.status === "missing") {
       throw new AppError("UNAUTHENTICATED", "Please sign in.");
     }
@@ -26,7 +26,7 @@ export function requireSession(s: Services) {
     // If Cloudflare Access is on, the Access identity must not change under an
     // existing session (e.g. a cookie replayed from another Access user).
     if (session.edgeIdentity && req.edgeIdentity !== session.edgeIdentity) {
-      s.sessions.destroy(session.id);
+      await s.sessions.destroy(session.id);
       void s.dsm.logout(session.dsm);
       clearSessionCookie(reply, s.cookieName, s.config.COOKIE_SECURE);
       s.audit.record({ event: "edge_identity_mismatch", outcome: "failure", username: session.username, ip: req.ip });

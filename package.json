@@ -3,7 +3,10 @@
   "private": true,
   "version": "0.1.0",
   "description": "Self-hosted web file manager for Synology NAS, using DSM as the authority for identity and permissions.",
-  "workspaces": ["backend", "frontend"],
+  "workspaces": [
+    "backend",
+    "frontend"
+  ],
   "scripts": {
     "dev:backend": "npm run dev -w backend",
     "dev:frontend": "npm run dev -w frontend",
@@ -12,5 +15,7 @@
     "typecheck": "npm run typecheck -w backend && npm run typecheck -w frontend",
     "audit:deps": "npm audit --omit=dev"
   },
-  "engines": { "node": ">=22" }
+  "engines": {
+    "node": ">=22.13"
+  }
 }

@@ -1,0 +1,40 @@
+# Deployment on Synology DS223 (Container Manager)
+
+## 0. Prerequisites
+- DSM 7.x with **Container Manager** and **File Station** installed.
+- Your existing Cloudflare Tunnel (no new tunnel needed).
+- Each person who will use the app has a DSM account with the **File Station** application privilege (Control Panel > Application Privileges).
+
+## 1. Get the code onto the NAS
+Create a folder such as `/volume1/docker/synology-file-manager` and put the repository there (clone with Git, or download the ZIP from GitHub and extract it in File Station).
+
+## 2. Configure
+1. Copy `.env.example` to `.env` in that folder.
+2. Generate a secret on any computer: `openssl rand -base64 48`, and paste it as `SESSION_SECRET`.
+3. Set `DSM_URL`. Options, from most to least preferred:
+   - `https://host.docker.internal:5001` + `DSM_CA_FILE` pointing at a CA bundle you mount read-only (only works if DSM's certificate is valid for that name; usually it isn't).
+   - `http://host.docker.internal:5000` (recommended for a single NAS: the traffic stays inside the NAS between the container and DSM, never on the network).
+   - `https://<nas-lan-ip>:5001` with `DSM_TLS_REJECT_UNAUTHORIZED=false` (self-signed certificate; only on a trusted LAN).
+   If DSM's firewall is enabled, allow the Docker bridge subnet (usually `172.16.0.0/12`) to reach port 5000/5001.
+4. Set `PUBLIC_ORIGIN=https://files.<your-domain>`.
+5. Set `CF_ACCESS_TEAM_DOMAIN` (e.g. `yourteam.cloudflareaccess.com`) and `CF_ACCESS_AUD` (Zero Trust dashboard > Access > Applications > your app > Overview > *Application Audience (AUD) Tag*).
+6. Create the data folder and make it writable by the container user (uid 1000): via SSH `sudo mkdir -p /volume1/docker/synology-file-manager/data && sudo chown 1000:1000 /volume1/docker/synology-file-manager/data`.
+
+## 3. Start
+Container Manager > **Project** > Create > path = the folder above > "Use existing docker-compose.yml" > Build. The first build on the DS223 takes several minutes (it compiles the frontend). Then open `http://<nas-ip>:8090/setup` from the NAS itself or adjust `HOST_BIND` temporarily to check the connection page.
+
+## 4. Connect to the existing Cloudflare Tunnel
+In Zero Trust > Networks > Tunnels > *your tunnel* > Public Hostname > Add:
+- Subdomain `files`, domain `<your-domain>`.
+- Service: `HTTP` → `localhost:8090` if cloudflared runs on the NAS host network; or `synology-file-manager:8080` if cloudflared is a container attached to the same Docker network (then you can delete the `ports:` mapping).
+
+Then in Access > Applications, add a self-hosted application for `files.<your-domain>` with your policy (e.g. your email). Copy its AUD tag into `.env` and restart the project.
+
+## 5. Update
+Pull the new code (or replace the files), then Container Manager > Project > *synology-file-manager* > Action > Build (or `docker compose up -d --build` over SSH). Migrations run automatically at start. Sessions survive restarts.
+
+## 6. Backup and restore
+Only `data/app.db` holds state (sessions + audit log). Back it up with Hyper Backup, or stop the project and copy `data/`. Losing it only signs everyone out.
+
+## Resource notes
+Compose caps the container at 384 MB RAM and 1 CPU. Idle usage is expected around 60-90 MB. **[live]** measure on the DS223 and record in TEST_RESULTS.

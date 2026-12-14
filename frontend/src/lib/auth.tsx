@@ -1,0 +1,70 @@
+import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
+import { useQueryClient } from "@tanstack/react-query";
+import { endpoints, onAuthLost, setCsrfToken, type SessionInfo } from "../api/client";
+
+interface AuthState {
+  status: "loading" | "authenticated" | "anonymous";
+  username?: string;
+  /** Why the user was signed out, shown on the sign-in screen. */
+  notice?: string;
+  signedIn: (s: SessionInfo) => void;
+  signOut: () => Promise<void>;
+}
+
+const Ctx = createContext<AuthState | null>(null);
+
+export function AuthProvider({ children }: { children: ReactNode }) {
+  const qc = useQueryClient();
+  const [status, setStatus] = useState<AuthState["status"]>("loading");
+  const [username, setUsername] = useState<string>();
+  const [notice, setNotice] = useState<string>();
+
+  const signedIn = useCallback((s: SessionInfo) => {
+    setCsrfToken(s.csrfToken ?? null);
+    setUsername(s.username);
+    setNotice(undefined);
+    setStatus(s.authenticated ? "authenticated" : "anonymous");
+  }, []);
+
+  const reset = useCallback(
+    (msg?: string) => {
+      setCsrfToken(null);
+      setUsername(undefined);
+      setNotice(msg);
+      setStatus("anonymous");
+      qc.clear();
+    },
+    [qc],
+  );
+
+  useEffect(() => {
+    endpoints
+      .session()
+      .then((s) => (s.authenticated ? signedIn(s) : reset(s.expired ? "Your session expired. Sign in again to continue." : undefined)))
+      .catch(() => reset());
+  }, [signedIn, reset]);
+
+  useEffect(() => {
+    const off = onAuthLost((code) => {
+      reset(code === "SESSION_EXPIRED" ? "Your session expired. Sign in again to continue." : "Please sign in to continue.");
+    });
+    return () => void off();
+  }, [reset]);
+
+  const signOut = useCallback(async () => {
+    try {
+      await endpoints.logout();
+    } finally {
+      reset("You've signed out.");
+    }
+  }, [reset]);
+
+  const value = useMemo(() => ({ status, username, notice, signedIn, signOut }), [status, username, notice, signedIn, signOut]);
+  return <Ctx.Provider value={value}>{children}</Ctx.Provider>;
+}
+
+export function useAuth(): AuthState {
+  const v = useContext(Ctx);
+  if (!v) throw new Error("useAuth outside AuthProvider");
+  return v;
+}

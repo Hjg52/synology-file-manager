@@ -153,7 +153,7 @@ export async function buildApp(deps: AppDeps): Promise<{ app: FastifyInstance; s
   app.setErrorHandler(async (err, req, reply) => {
     if (err instanceof AppError) {
       if (err.code === "SESSION_EXPIRED" && req.appSession && sessions) {
-        sessions.destroy(req.appSession.id);
+        await sessions.destroy(req.appSession.id);
         clearSessionCookie(reply, cookieName, config.COOKIE_SECURE);
         audit.record({ event: "session_expired", outcome: "failure", username: req.appSession.username, ip: req.ip, detail: `dsm code ${err.dsmCode ?? "n/a"}` });
       }
@@ -189,7 +189,7 @@ export async function buildApp(deps: AppDeps): Promise<{ app: FastifyInstance; s
   if (staticDir && existsSync(join(staticDir, "index.html"))) {
     await app.register(fastifyStatic, { root: staticDir, wildcard: false, index: false, maxAge: "1h" });
     app.setNotFoundHandler((req, reply) => {
-      if (req.method === "GET" && !req.url.startsWith("/api/")) {
+      if ((req.method === "GET" || req.method === "HEAD") && !req.url.startsWith("/api/")) {
         return reply.header("cache-control", "no-cache").sendFile("index.html");
       }
       return reply.status(404).send({ error: { code: "NOT_FOUND", message: "Not found." } });
@@ -200,13 +200,13 @@ export async function buildApp(deps: AppDeps): Promise<{ app: FastifyInstance; s
 
   // --- Housekeeping: expire sessions and log them out of DSM ----------------
   if (sessions && dsm) {
-    const timer = setInterval(() => {
+    const timer = setInterval(async () => {
       try {
-        for (const s of sessions.sweep()) {
+        for (const s of await sessions.sweep()) {
           if (s.dsm) void dsm.logout(s.dsm);
           audit.record({ event: "session_expired", outcome: "success", username: s.username, detail: "swept" });
         }
-        audit.prune();
+        await audit.prune();
       } catch (err) {
         logger.error({ err: safeErr(err) }, "session sweep failed");
       }

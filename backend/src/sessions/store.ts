@@ -1,4 +1,4 @@
-import { eq, lt } from "drizzle-orm";
+import { eq, lt, or } from "drizzle-orm";
 import type { Db } from "../db/client.js";
 import { sessions } from "../db/schema.js";
 import type { DsmSession } from "../synology/client.js";
@@ -40,7 +40,7 @@ export class SessionStore {
     private readonly now: () => number = Date.now,
   ) {}
 
-  create(input: { username: string; dsm: DsmSession; edgeIdentity?: string | null; userAgent?: string; ip?: string }): AppSession {
+  async create(input: { username: string; dsm: DsmSession; edgeIdentity?: string | null; userAgent?: string; ip?: string }): Promise<AppSession> {
     const id = SessionCrypto.newId();
     const t = this.now();
     const row = {
@@ -54,25 +54,25 @@ export class SessionStore {
       userAgent: input.userAgent?.slice(0, 300) ?? null,
       ip: input.ip ?? null,
     };
-    this.db.insert(sessions).values(row).run();
+    await this.db.insert(sessions).values(row);
     return { id, username: row.username, dsm: input.dsm, edgeIdentity: row.edgeIdentity, createdAt: t, lastSeenAt: t, expiresAt: row.expiresAt };
   }
 
-  get(id: string | undefined): Lookup {
+  async get(id: string | undefined): Promise<Lookup> {
     if (!id || id.length > 128) return { status: "missing" };
     const idHash = SessionCrypto.hashId(id);
-    const row = this.db.select().from(sessions).where(eq(sessions.idHash, idHash)).get();
+    const row = await this.db.select().from(sessions).where(eq(sessions.idHash, idHash)).get();
     if (!row) return { status: "missing" };
 
     const t = this.now();
     const plain = this.crypto.decrypt(row.dsmSessionEnc);
     const dsm = plain ? (JSON.parse(plain) as DsmSession) : null;
     if (!dsm || t >= row.expiresAt || t - row.lastSeenAt >= this.policy.idleMs) {
-      this.db.delete(sessions).where(eq(sessions.idHash, idHash)).run();
+      await this.db.delete(sessions).where(eq(sessions.idHash, idHash));
       return { status: "expired", dsm, username: row.username };
     }
     if (t - row.lastSeenAt >= TOUCH_INTERVAL_MS) {
-      this.db.update(sessions).set({ lastSeenAt: t }).where(eq(sessions.idHash, idHash)).run();
+      await this.db.update(sessions).set({ lastSeenAt: t }).where(eq(sessions.idHash, idHash));
     }
     return {
       status: "ok",
@@ -80,29 +80,27 @@ export class SessionStore {
     };
   }
 
-  destroy(id: string): void {
-    this.db.delete(sessions).where(eq(sessions.idHash, SessionCrypto.hashId(id))).run();
+  async destroy(id: string): Promise<void> {
+    await this.db.delete(sessions).where(eq(sessions.idHash, SessionCrypto.hashId(id)));
   }
 
   /**
    * Remove expired rows and return their DSM sessions so the caller can log
    * them out of DSM. Idle expiry is computed from last_seen_at.
    */
-  sweep(): { username: string; dsm: DsmSession | null }[] {
+  async sweep(): Promise<{ username: string; dsm: DsmSession | null }[]> {
     const t = this.now();
     const idleCutoff = t - this.policy.idleMs;
-    const rows = this.db.select().from(sessions).all().filter((r) => r.expiresAt <= t || r.lastSeenAt <= idleCutoff);
+    const rows = (await this.db.select().from(sessions).where(or(lt(sessions.expiresAt, t + 1), lt(sessions.lastSeenAt, idleCutoff + 1)))).filter((r) => r.expiresAt <= t || r.lastSeenAt <= idleCutoff);
     const out = rows.map((r) => {
       const plain = this.crypto.decrypt(r.dsmSessionEnc);
       return { username: r.username, dsm: plain ? (JSON.parse(plain) as DsmSession) : null };
     });
-    for (const r of rows) this.db.delete(sessions).where(eq(sessions.idHash, r.idHash)).run();
-    // Defensive: also drop anything past its absolute expiry (cheap indexed delete).
-    this.db.delete(sessions).where(lt(sessions.expiresAt, t)).run();
+    for (const r of rows) await this.db.delete(sessions).where(eq(sessions.idHash, r.idHash));
     return out;
   }
 
-  count(): number {
-    return this.db.select().from(sessions).all().length;
+  async count(): Promise<number> {
+    return (await this.db.select({ id: sessions.idHash }).from(sessions)).length;
   }
 }

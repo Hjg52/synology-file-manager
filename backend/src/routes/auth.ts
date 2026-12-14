@@ -36,9 +36,9 @@ export const authRoutes =
         // Replace any existing session in this browser.
         const existing = req.cookies[s.cookieName];
         if (existing) {
-          const prev = s.sessions.get(existing);
+          const prev = await s.sessions.get(existing);
           if (prev.status === "ok") {
-            s.sessions.destroy(existing);
+            await s.sessions.destroy(existing);
             void s.dsm.logout(prev.session.dsm);
           }
         }
@@ -56,7 +56,7 @@ export const authRoutes =
         }
         s.throttle.succeed(body.username);
 
-        const session = s.sessions.create({
+        const session = await s.sessions.create({
           username: body.username,
           dsm: { sid: dsmSession.sid, synoToken: dsmSession.synoToken },
           edgeIdentity: req.edgeIdentity,
@@ -77,7 +77,7 @@ export const authRoutes =
 
     app.post("/logout", { preHandler: requireSession(s) }, async (req, reply) => {
       const session = req.appSession!;
-      s.sessions!.destroy(session.id);
+      await s.sessions!.destroy(session.id);
       await s.dsm!.logout(session.dsm);
       clearSessionCookie(reply, s.cookieName, s.config.COOKIE_SECURE);
       s.audit.record({ event: "logout", outcome: "success", username: session.username, ip: req.ip });
@@ -86,7 +86,7 @@ export const authRoutes =
 
     app.get("/session", async (req, reply) => {
       if (!s.sessions || !s.crypto) return { authenticated: false };
-      const lookup = s.sessions.get(req.cookies[s.cookieName]);
+      const lookup = await s.sessions.get(req.cookies[s.cookieName]);
       if (lookup.status !== "ok") {
         if (lookup.status === "expired") {
           if (lookup.dsm && s.dsm) void s.dsm.logout(lookup.dsm);

@@ -1,0 +1,49 @@
+# Synology File Manager: production compose file.
+# Works with Synology Container Manager ("Project" -> create from this file).
+# See docs/DEPLOYMENT.md before first run.
+
+services:
+  files:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile
+    image: synology-file-manager:latest
+    container_name: synology-file-manager
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      NODE_ENV: production
+      DATA_DIR: /data
+    ports:
+      # Bind to the NAS's own address only if cloudflared runs on the host.
+      # If cloudflared runs as a container on the same network, you can remove
+      # this mapping entirely and point the tunnel at http://synology-file-manager:8080.
+      - "${HOST_BIND:-127.0.0.1}:${HOST_PORT:-8090}:8080"
+    extra_hosts:
+      # Lets the container reach DSM on the NAS via host.docker.internal.
+      - "host.docker.internal:host-gateway"
+    volumes:
+      # Application data ONLY (SQLite). NAS shares are never mounted:
+      # all file access goes through the DSM File Station API as the signed-in user.
+      - ${APP_DATA_PATH:-./data}:/data
+    read_only: true
+    tmpfs:
+      - /tmp:size=64m
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    mem_limit: 384m
+    cpus: 1.0
+    pids_limit: 200
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8080/healthz').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 30s
+      timeout: 5s
+      start_period: 15s
+      retries: 3

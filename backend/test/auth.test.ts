@@ -63,7 +63,7 @@ describe("DSM authentication", () => {
     expect(res.statusCode).toBe(401);
     expect(body.error?.code).toBe("INVALID_CREDENTIALS");
     expect(cookie).toBeUndefined();
-    expect(h.services.sessions!.count()).toBe(0);
+    expect(await h.services.sessions!.count()).toBe(0);
   });
 
   it("rejects an unknown account with the same error as a wrong password", async () => {
