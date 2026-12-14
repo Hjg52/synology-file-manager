@@ -49,7 +49,7 @@ export interface RecordedRequest {
 export class FakeDsm {
   server!: Server;
   url = "";
-  sessions = new Map<string, { user: string; expired: boolean }>();
+  sessions = new Map<string, { user: string; expired: boolean; token?: string }>();
   requests: RecordedRequest[] = [];
   /** Override API map for discovery tests. */
   apiOverride: Record<string, unknown> | null = null;
@@ -116,9 +116,9 @@ export class FakeDsm {
         if (otp !== user.otp) return fail(404);
       }
       const sid = "sid-" + randomBytes(12).toString("hex");
-      this.sessions.set(sid, { user: params.get("account")!, expired: false });
       const data: Record<string, string> = { sid };
       if (params.get("enable_syno_token") === "yes") data.synotoken = "tok-" + randomBytes(6).toString("hex");
+      this.sessions.set(sid, { user: params.get("account")!, expired: false, token: data.synotoken });
       return json({ success: true, data });
     }
 
@@ -127,6 +127,9 @@ export class FakeDsm {
     const sess = this.sessions.get(sid);
     if (!sess) return fail(119);
     if (sess.expired) return fail(106);
+    // Observed on a real DS223: once a SynoToken is issued it must arrive as
+    // the X-SYNO-TOKEN header or a query parameter; a POST-body value is ignored (119).
+    if (sess.token && req.headers["x-syno-token"] !== sess.token && u.searchParams.get("SynoToken") !== sess.token) return fail(119);
     const user = USERS[sess.user]!;
 
     if (api === "SYNO.API.Auth" && method === "logout") {

@@ -33,7 +33,7 @@ Status: desk research complete (14 Dec 2026). Nothing here has yet been confirme
 - Error 406 means DSM enforces 2FA for an account that hasn't enrolled; the user must enrol in DSM first.
 
 ### CSRF on the DSM side
-- `SynoToken` is DSM's CSRF token for cookie-authenticated browser calls. We use `format=sid` server-to-server, but still request and forward the token, which is harmless and future-proof. **[live]** confirm calls succeed on the installed DSM version.
+- `SynoToken` is DSM's CSRF token for cookie-authenticated browser calls. **Live result (DS223, 2026-12-14):** logging in with `enable_syno_token=yes` and then sending `_sid` + `SynoToken` in the POST body made every File Station call fail with **119**. The app now logs in without requesting a SynoToken (it uses `format=sid` server-to-server, so DSM's browser CSRF defence doesn't apply), and would send any token as the `X-SYNO-TOKEN` header. `scripts/dsm-probe.mjs` tests each variant against a real DSM.
 
 ## 3. File Station (`SYNO.FileStation.*`)
 

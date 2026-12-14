@@ -41,3 +41,6 @@ Found on the first real DS223 deploy:
 - App data moved to a named volume: the bind-mounted `./data` was created root-owned and SQLite (uid 1000) couldn't open it.
 - A container can't reach the NAS's own LAN IP (connect timeout, even with a DSM firewall allow rule), but can reach DSM via the bridge gateway. The compose network subnet is pinned (`172.29.223.0/24`) so `DSM_URL=http://172.29.223.1:5000` is stable across rebuilds. Chosen over host networking to keep network isolation.
 - Rebuild over SSH must use `-p <Container Manager project name>`; otherwise the fixed `container_name` clashes and the old container keeps running.
+
+### TD-013 No SynoToken for server-side DSM sessions (2026-12-14)
+Live DS223 returned 119 on the first File Station call after a login that requested a SynoToken (token sent in POST body). Since our sessions are `format=sid`, server-to-server, and the sid never reaches a browser, DSM's cookie-CSRF token adds nothing; we stop requesting it. If a token is ever present it goes in `X-SYNO-TOKEN`. The fake DSM now reproduces the live behaviour, with a regression test.

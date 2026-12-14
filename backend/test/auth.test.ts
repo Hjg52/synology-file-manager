@@ -46,7 +46,8 @@ describe("DSM authentication", () => {
     await login(h, "alice", "alice-pw");
     const authReq = h.dsm.requests.find((r) => r.params.get("method") === "login")!;
     expect(authReq.params.get("version")).toBe("6"); // DSM offers 7, we support up to 6
-    expect(authReq.params.get("enable_syno_token")).toBe("yes");
+    // No SynoToken: live DSM rejected follow-up calls (119) when one was issued.
+    expect(authReq.params.get("enable_syno_token")).toBeNull();
   });
 
   it("falls back to an older Auth version without v6-only parameters", async () => {
@@ -139,6 +140,14 @@ describe("DSM authentication", () => {
     expect(res.statusCode).toBe(502);
     expect(body.error?.code).toBe("DSM_UNREACHABLE");
     await h.dsm.start(); // so close() works
+  });
+
+  it("the very first File Station call after login succeeds (live DS223 regression: 119)", async () => {
+    const { cookie } = await login(h, "alice", "alice-pw");
+    const info = await h.app.inject({ method: "GET", url: "/api/files/info", ...authed(cookie!) });
+    expect(info.statusCode).toBe(200);
+    const shares = await h.app.inject({ method: "GET", url: "/api/files/shares", ...authed(cookie!) });
+    expect(shares.statusCode).toBe(200);
   });
 
   it("logout ends the DSM session and the app session", async () => {

@@ -167,7 +167,12 @@ export class DsmClient {
       format: "sid",
       otp_code: input.otpCode,
     };
-    if (version >= 6) params.enable_syno_token = "yes";
+    // We deliberately do NOT request a SynoToken (enable_syno_token). On the
+    // live DS223, every follow-up call failed with 119 while a token was issued
+    // and sent in the POST body (suspected: DSM only reads it from the
+    // X-SYNO-TOKEN header or query string). SynoToken is
+    // DSM's CSRF defence for browser cookie sessions; this server-to-server
+    // client uses format=sid and never exposes the sid to a browser.
     const env = await this.post<{ sid?: string; synotoken?: string; did?: string }>(this.url(path), toForm(params));
     if (!env.success || !env.data?.sid) {
       const code = env.error?.code ?? 100;
@@ -180,7 +185,7 @@ export class DsmClient {
   async logout(session: DsmSession): Promise<void> {
     try {
       const { path, version } = await this.resolve("SYNO.API.Auth");
-      const env = await this.post(this.url(path), toForm({ api: "SYNO.API.Auth", version, method: "logout", session: DSM_SESSION_NAME, ...sessionParams(session) }));
+      const env = await this.post(this.url(path), toForm({ api: "SYNO.API.Auth", version, method: "logout", session: DSM_SESSION_NAME, ...sessionParams(session) }), sessionHeaders(session));
       if (!env.success) this.log.debug({ dsmCode: env.error?.code }, "DSM logout returned an error");
     } catch (err) {
       this.log.warn({ err: safeErr(err) }, "DSM logout failed");
@@ -191,7 +196,7 @@ export class DsmClient {
   async call<T>(api: string, method: string, params: Params, session: DsmSession): Promise<T> {
     const { path, version } = await this.resolve(api);
     const family: Family = api.startsWith("SYNO.API.Auth") ? "auth" : "filestation";
-    const env = await this.post<T>(this.url(path), toForm({ api, version, method, ...params, ...sessionParams(session) }));
+    const env = await this.post<T>(this.url(path), toForm({ api, version, method, ...params, ...sessionParams(session) }), sessionHeaders(session));
     if (!env.success) {
       const code = env.error?.code ?? 100;
       throw family === "auth" ? mapAuthError(code) : mapFileStationError(code);
@@ -206,7 +211,7 @@ export class DsmClient {
    */
   async stream(api: string, method: string, params: Params, session: DsmSession, headers: Record<string, string> = {}): Promise<DsmStreamResponse> {
     const { path, version } = await this.resolve(api);
-    const res = await this.raw(this.url(path), toForm({ api, version, method, ...params, ...sessionParams(session) }), headers, true);
+    const res = await this.raw(this.url(path), toForm({ api, version, method, ...params, ...sessionParams(session) }), { ...sessionHeaders(session), ...headers }, true);
     const ctype = String(res.headers["content-type"] ?? "");
     const isAttachment = res.headers["content-disposition"] !== undefined;
     const length = Number(res.headers["content-length"] ?? NaN);
@@ -236,8 +241,8 @@ export class DsmClient {
     return { statusCode: res.statusCode, headers: res.headers, body: res.body as unknown as Readable };
   }
 
-  private async post<T>(url: string, body: URLSearchParams): Promise<DsmEnvelope<T>> {
-    const res = await this.raw(url, body, {}, false);
+  private async post<T>(url: string, body: URLSearchParams, headers: Record<string, string> = {}): Promise<DsmEnvelope<T>> {
+    const res = await this.raw(url, body, headers, false);
     const text = await res.body.text();
     if (res.statusCode >= 400) {
       throw new AppError("DSM_ERROR", `The NAS returned HTTP ${res.statusCode}.`);
@@ -269,7 +274,12 @@ export class DsmClient {
 }
 
 function sessionParams(session: DsmSession): Params {
-  return { _sid: session.sid, SynoToken: session.synoToken };
+  return { _sid: session.sid };
+}
+
+/** If a session ever carries a SynoToken, DSM expects it as a header, not a body param. */
+function sessionHeaders(session: DsmSession): Record<string, string> {
+  return session.synoToken ? { "x-syno-token": session.synoToken } : {};
 }
 
 /** DSM v2+ FileStation params are JSON-encoded strings. Callers pass them pre-encoded. */
