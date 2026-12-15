@@ -66,13 +66,22 @@ describe("media streaming and thumbnails", () => {
     expect((await h.app.inject({ method: "GET", url: withRef(h, undefined, "/api/files/thumb?path=/media/photo.jpg") })).statusCode).toBe(401);
   });
 
-  it("serves DSM thumbnails as JPEG with a private cache", async () => {
+  it("serves DSM thumbnails as JPEG, kept out of the browser cache by default", async () => {
     const res = await get("/api/files/thumb?path=/media/phone.heic&size=large", alice);
     expect(res.statusCode).toBe(200);
     expect(res.body).toBe("THUMB:large:phone.heic");
     expect(res.headers["content-type"]).toBe("image/jpeg");
-    expect(res.headers["cache-control"]).toBe("private, max-age=3600");
+    expect(res.headers["cache-control"]).toBe("no-store");
+    expect((await get("/api/files/stream?path=/media/clip.mp4", alice)).headers["cache-control"]).toBe("no-store");
     expect(res.headers["content-security-policy"]).toBe("sandbox; default-src 'none'");
+  });
+
+  it("allows a private browser cache only when MEDIA_BROWSER_CACHE is on", async () => {
+    await h.close();
+    h = await makeHarness({ MEDIA_BROWSER_CACHE: "true" });
+    alice = (await login(h, "alice", "alice-pw")).cookie!;
+    const res = await get("/api/files/thumb?path=/media/photo.jpg", alice);
+    expect(res.headers["cache-control"]).toBe("private, max-age=3600");
   });
 
   it("doesn't ask DSM for thumbnails of non-media files, and 404s missing ones", async () => {

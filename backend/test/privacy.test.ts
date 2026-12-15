@@ -116,6 +116,21 @@ describe("privacy", () => {
     expect(out.headers["clear-site-data"]).toBe('"cache"');
   });
 
+  it("signs an account out everywhere, and doesn't keep IP or browser with sessions", async () => {
+    h = await makeHarness();
+    const phone = (await login(h, "alice", "alice-pw")).cookie!;
+    const laptop = (await login(h, "alice", "alice-pw")).cookie!;
+    const bob = (await login(h, "bob", "bob-pw")).cookie!;
+    const rows = h.db.$client.prepare("SELECT ip, user_agent FROM sessions").all() as { ip: unknown; user_agent: unknown }[];
+    expect(rows.every((r) => r.ip === null && r.user_agent === null)).toBe(true);
+    const out = await h.app.inject({ method: "POST", url: "/api/auth/logout-all", payload: {}, ...authed(laptop, csrf(laptop)) });
+    expect(out.statusCode).toBe(200);
+    expect(out.json().ended).toBe(2);
+    expect(out.headers["clear-site-data"]).toBe('"cache"');
+    expect((await get("/api/files/shares", phone)).statusCode).toBe(401);
+    expect((await get("/api/files/shares", bob)).statusCode).toBe(200);
+  });
+
   it("keeps recently opened files per user on the server", async () => {
     h = await makeHarness();
     const alice = (await login(h, "alice", "alice-pw")).cookie!;

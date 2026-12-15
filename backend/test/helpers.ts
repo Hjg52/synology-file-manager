@@ -27,6 +27,9 @@ export async function makeHarness(env: Record<string, string> = {}, extra: Parti
     SESSION_SECRET: SECRET,
     COOKIE_SECURE: "true",
     LOG_LEVEL: "fatal",
+    // Pin the timeouts the session tests were written against.
+    SESSION_IDLE_MINUTES: "30",
+    SESSION_ABSOLUTE_HOURS: "12",
     ...env,
   });
   const { app, services } = await buildApp({ config, db, logger: pino({ level: "silent" }), now: () => clock.now, ...extra });

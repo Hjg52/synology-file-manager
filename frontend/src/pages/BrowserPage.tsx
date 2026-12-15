@@ -1043,7 +1043,7 @@ function ErrorState({ error, onRetry }: { error: ApiError; onRetry: () => void }
 }
 
 function UserFooter() {
-  const { username, signOut } = useAuth();
+  const { username, signOut, signOutEverywhere } = useAuth();
   const activity = useActivity();
   const [theme, setTheme] = useTheme();
   const [busy, setBusy] = useState(false);
@@ -1075,7 +1075,18 @@ function UserFooter() {
           <LogOut size={16} />
         </IconButton>
       </div>
-      <div className="mt-3 flex rounded-lg bg-surface-2 p-0.5" role="radiogroup" aria-label="Theme">
+      <button
+        className="mt-2 w-full rounded-md px-1 py-1 text-left text-xs text-ink-3 hover:text-ink disabled:opacity-40"
+        disabled={busy}
+        onClick={async () => {
+          if (!window.confirm("Sign out on every browser and device where you're signed in?")) return;
+          setBusy(true);
+          await signOutEverywhere();
+        }}
+      >
+        Sign out everywhere
+      </button>
+      <div className="mt-2 flex rounded-lg bg-surface-2 p-0.5" role="radiogroup" aria-label="Theme">
         {opts.map(({ v, icon: I, label }) => (
           <button
             key={v}

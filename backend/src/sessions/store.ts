@@ -1,4 +1,4 @@
-import { eq, lt, or } from "drizzle-orm";
+import { eq, lt, or, sql } from "drizzle-orm";
 import type { Db } from "../db/client.js";
 import { sessions } from "../db/schema.js";
 import type { DsmSession } from "../synology/client.js";
@@ -98,6 +98,17 @@ export class SessionStore {
     });
     for (const r of rows) await this.db.delete(sessions).where(eq(sessions.idHash, r.idHash));
     return out;
+  }
+
+  /** Delete every session of this DSM account (case-insensitive); returns their DSM sessions to log out. */
+  async destroyAllFor(username: string): Promise<(DsmSession | null)[]> {
+    const match = sql`lower(${sessions.username}) = ${username.toLowerCase()}`;
+    const rows = await this.db.select().from(sessions).where(match);
+    await this.db.delete(sessions).where(match);
+    return rows.map((r) => {
+      const plain = this.crypto.decrypt(r.dsmSessionEnc);
+      return plain ? (JSON.parse(plain) as DsmSession) : null;
+    });
   }
 
   async count(): Promise<number> {

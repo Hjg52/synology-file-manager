@@ -147,6 +147,7 @@ export async function buildApp(deps: AppDeps): Promise<{ app: FastifyInstance; s
   app.addHook("onSend", async (_req, reply, payload) => {
     // Private app: ask any crawler that somehow gets here not to index it.
     reply.header("x-robots-tag", "noindex, nofollow, noarchive");
+    reply.header("permissions-policy", "camera=(), microphone=(), geolocation=(), payment=(), usb=(), interest-cohort=(), browsing-topics=()");
     return payload;
   });
   app.addHook("onResponse", async (req, reply) => {
@@ -156,10 +157,17 @@ export async function buildApp(deps: AppDeps): Promise<{ app: FastifyInstance; s
   await app.register(rateLimit, { global: false });
 
   // --- Edge gate: Cloudflare Access (only when configured) -----------------
+  // Every request except the container's own health check must carry a valid
+  // Access token, so nothing (not even the sign-in page) is served to anyone
+  // who reaches the container without going through Cloudflare Access.
   app.addHook("onRequest", async (req) => {
-    if (!cf || !req.url.startsWith("/api/")) return;
+    if (!cf || req.url === "/healthz") return;
     const token = (req.headers["cf-access-jwt-assertion"] as string | undefined) ?? req.cookies?.["CF_Authorization"];
     req.edgeIdentity = await cf.verify(token);
+    if (config.cfAllowedEmails && !config.cfAllowedEmails.includes(req.edgeIdentity.toLowerCase())) {
+      audit.record({ event: "edge_identity_mismatch", outcome: "failure", ip: req.ip, detail: "Access identity not in CF_ACCESS_ALLOWED_EMAILS" });
+      throw new AppError("ACCESS_DENIED_EDGE", "This account isn't allowed to use this app.");
+    }
   });
 
   // --- CSRF / cross-site request defence -----------------------------------
@@ -237,7 +245,7 @@ export async function buildApp(deps: AppDeps): Promise<{ app: FastifyInstance; s
           if (s.dsm) void dsm.logout(s.dsm);
           audit.record({ event: "session_expired", outcome: "success", username: s.username, detail: "swept" });
         }
-        await audit.prune();
+        await audit.prune(config.AUDIT_RETENTION_DAYS);
         tasks.sweep();
         await uploads?.sweep();
       } catch (err) {

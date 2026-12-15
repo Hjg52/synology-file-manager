@@ -24,7 +24,7 @@ In Zero Trust > Networks > Tunnels > *your tunnel* > Public Hostname > Add:
 - Subdomain `files`, domain `<your-domain>`.
 - Service: `HTTP` → `localhost:8090` if cloudflared runs on the NAS (package, or container with host networking). If cloudflared runs in a bridge-networked container, use `http://10.223.0.1:8090` with `HOST_BIND=0.0.0.0`.
 
-Then in Access > Applications, add a self-hosted application for `files.<your-domain>` with your policy (e.g. your email). Copy its AUD tag into `.env` and restart the project.
+Then in Access > Applications, add a self-hosted application for `files.<your-domain>` with your policy (e.g. your email). Copy its AUD tag into `.env` and restart the project. Then work through `docs/HARDENING.md`.
 
 ## 5. Update
 **Easiest:** over SSH on the NAS run

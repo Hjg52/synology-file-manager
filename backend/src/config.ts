@@ -28,8 +28,8 @@ const EnvSchema = z.object({
 
   /** Secret used to encrypt DSM session ids at rest and derive CSRF tokens. >= 32 chars. */
   SESSION_SECRET: z.string().optional(),
-  SESSION_IDLE_MINUTES: z.coerce.number().int().min(5).max(24 * 60).default(30),
-  SESSION_ABSOLUTE_HOURS: z.coerce.number().int().min(1).max(24 * 7).default(12),
+  SESSION_IDLE_MINUTES: z.coerce.number().int().min(5).max(24 * 60).default(15),
+  SESSION_ABSOLUTE_HOURS: z.coerce.number().int().min(1).max(24 * 7).default(8),
   /** Use Secure + __Host- cookies. Must be true behind Cloudflare (HTTPS). */
   COOKIE_SECURE: boolish.default(true),
 
@@ -41,6 +41,25 @@ const EnvSchema = z.object({
   /** Cloudflare Access: both must be set to enforce JWT validation. */
   CF_ACCESS_TEAM_DOMAIN: z.string().optional(),
   CF_ACCESS_AUD: z.string().optional(),
+  /**
+   * Optional second lock: only these Cloudflare Access identities (emails,
+   * comma-separated, case-insensitive) may use the app, even if the Access
+   * policy in the Cloudflare dashboard is ever loosened by mistake.
+   */
+  CF_ACCESS_ALLOWED_EMAILS: z.string().optional(),
+  /**
+   * In production the app refuses sign-in unless Cloudflare Access validation
+   * is configured. Set true only for a LAN-only or other private deployment.
+   */
+  ALLOW_WITHOUT_CF_ACCESS: boolish.default(false),
+
+  /**
+   * Let the browser keep thumbnails and media in its cache (faster, but copies
+   * sit on the device's disk until sign-out clears them). Off by default.
+   */
+  MEDIA_BROWSER_CACHE: boolish.default(false),
+  /** Days to keep the audit log (sign-ins with IP, file operations with paths). */
+  AUDIT_RETENTION_DAYS: z.coerce.number().int().min(1).max(365).default(30),
 
   DATA_DIR: z.string().default("./data"),
   STATIC_DIR: z.string().optional(),
@@ -63,6 +82,7 @@ export interface AppConfig extends Env {
   dsmUrl: URL | null;
   publicOrigin: string | null;
   cfAccessEnabled: boolean;
+  cfAllowedEmails: string[] | null;
   trustProxy: boolean | number | string[];
   configIssues: string[];
 }
@@ -118,13 +138,20 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
   const cfAccessEnabled = Boolean(e.CF_ACCESS_TEAM_DOMAIN && e.CF_ACCESS_AUD);
   if (Boolean(e.CF_ACCESS_TEAM_DOMAIN) !== Boolean(e.CF_ACCESS_AUD)) {
     issues.push("Set both CF_ACCESS_TEAM_DOMAIN and CF_ACCESS_AUD to enable Cloudflare Access validation, or neither.");
+  } else if (!cfAccessEnabled && e.NODE_ENV === "production" && !e.ALLOW_WITHOUT_CF_ACCESS) {
+    issues.push("Cloudflare Access validation is required in production: set CF_ACCESS_TEAM_DOMAIN and CF_ACCESS_AUD (or ALLOW_WITHOUT_CF_ACCESS=true for a private, LAN-only deployment).");
   }
+  const cfAllowedEmails = e.CF_ACCESS_ALLOWED_EMAILS
+    ? e.CF_ACCESS_ALLOWED_EMAILS.split(",").map((x) => x.trim().toLowerCase()).filter(Boolean)
+    : null;
+  if (cfAllowedEmails && !cfAccessEnabled) issues.push("CF_ACCESS_ALLOWED_EMAILS needs CF_ACCESS_TEAM_DOMAIN and CF_ACCESS_AUD.");
 
   return {
     ...e,
     dsmUrl,
     publicOrigin,
     cfAccessEnabled,
+    cfAllowedEmails: cfAllowedEmails?.length ? cfAllowedEmails : null,
     trustProxy: parseTrustProxy(e.TRUST_PROXY),
     configIssues: issues,
   };

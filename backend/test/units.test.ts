@@ -158,9 +158,47 @@ describe("Cloudflare Access gate", () => {
       expect(other.statusCode).toBe(401);
       const again = await h.app.inject({ method: "GET", url: "/api/files/shares", cookies: { "__Host-sfm_session": cookie }, headers: { "cf-access-jwt-assertion": tokA } });
       expect(again.statusCode).toBe(401);
+
+      // Not even the sign-in page or static files without Access.
+      expect((await h.app.inject({ method: "GET", url: "/login" })).statusCode).toBe(403);
+      expect((await h.app.inject({ method: "GET", url: "/" })).statusCode).toBe(403);
     } finally {
       await h.close();
     }
+  });
+
+  it("enforces CF_ACCESS_ALLOWED_EMAILS as a second lock", async () => {
+    const { publicKey, privateKey } = await generateKeyPair("RS256");
+    const jwks = createLocalJWKSet({ keys: [{ ...(await exportJWK(publicKey)), kid: "k1", alg: "RS256" }] });
+    const team = "team.cloudflareaccess.com";
+    const sign = (email: string) =>
+      new SignJWT({ email }).setProtectedHeader({ alg: "RS256", kid: "k1" }).setIssuer(`https://${team}`).setAudience("aud").setIssuedAt().setExpirationTime("5m").sign(privateKey);
+    const h = await makeHarness({ CF_ACCESS_TEAM_DOMAIN: team, CF_ACCESS_AUD: "aud", CF_ACCESS_ALLOWED_EMAILS: "Me@Example.com, partner@example.com" }, { cfJwks: jwks });
+    try {
+      const ok = await h.app.inject({ method: "GET", url: "/api/auth/session", headers: { "cf-access-jwt-assertion": await sign("me@example.com") } });
+      expect(ok.statusCode).toBe(200);
+      const stranger = await h.app.inject({ method: "GET", url: "/api/auth/session", headers: { "cf-access-jwt-assertion": await sign("someone@else.com") } });
+      expect(stranger.statusCode).toBe(403);
+      expect(stranger.json().error.code).toBe("ACCESS_DENIED_EDGE");
+    } finally {
+      await h.close();
+    }
+  });
+
+  it("refuses to run in production without Cloudflare Access unless explicitly allowed", () => {
+    const base = { NODE_ENV: "production", DSM_URL: "http://10.0.0.1:5000", SESSION_SECRET: "x".repeat(40) };
+    expect(loadConfig(base).configIssues.join(" ")).toContain("Cloudflare Access validation is required");
+    expect(loadConfig({ ...base, ALLOW_WITHOUT_CF_ACCESS: "true" }).configIssues).toEqual([]);
+    expect(loadConfig({ ...base, CF_ACCESS_TEAM_DOMAIN: "t.cloudflareaccess.com", CF_ACCESS_AUD: "a" }).configIssues).toEqual([]);
+    expect(loadConfig({ ...base, ALLOW_WITHOUT_CF_ACCESS: "true", CF_ACCESS_ALLOWED_EMAILS: "a@b.c" }).configIssues.join(" ")).toContain("CF_ACCESS_ALLOWED_EMAILS");
+  });
+
+  it("uses stricter privacy defaults", () => {
+    const c = loadConfig({ NODE_ENV: "test" });
+    expect(c.SESSION_IDLE_MINUTES).toBe(15);
+    expect(c.SESSION_ABSOLUTE_HOURS).toBe(8);
+    expect(c.AUDIT_RETENTION_DAYS).toBe(30);
+    expect(c.MEDIA_BROWSER_CACHE).toBe(false);
   });
 });
 
@@ -184,6 +222,7 @@ describe("system status and security headers", () => {
       expect(res.headers["strict-transport-security"]).toBeDefined();
       expect(res.headers["referrer-policy"]).toBe("no-referrer");
       expect(res.headers["x-robots-tag"]).toContain("noindex");
+      expect(res.headers["permissions-policy"]).toContain("geolocation=()");
     } finally {
       await h.close();
     }

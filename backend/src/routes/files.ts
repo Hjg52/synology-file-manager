@@ -86,7 +86,7 @@ export const fileRoutes =
       reply.header("content-disposition", contentDisposition(baseName(q.path), "inline"));
       reply.header("x-content-type-options", "nosniff");
       reply.header("content-security-policy", "sandbox; default-src 'none'");
-      reply.header("cache-control", "private, max-age=300");
+      reply.header("cache-control", s.config.MEDIA_BROWSER_CACHE ? "private, max-age=300" : "no-store");
       reply.header("accept-ranges", "bytes");
       for (const h of ["last-modified", "etag"]) {
         const v = res.headers[h];
@@ -134,7 +134,7 @@ export const fileRoutes =
       // Private browser cache only. The URL is session-bound (a ref) so another
       // user of the same browser can never be served this from cache, and it
       // carries the file's mtime so edits refresh it. Sign-out clears the cache.
-      reply.header("cache-control", "private, max-age=3600");
+      reply.header("cache-control", s.config.MEDIA_BROWSER_CACHE ? "private, max-age=3600" : "no-store");
       const len = res.headers["content-length"];
       if (len !== undefined) reply.header("content-length", Array.isArray(len) ? len[0] : len);
       return reply.send(res.body);

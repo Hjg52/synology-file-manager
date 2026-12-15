@@ -19,6 +19,21 @@ Before sign-in, the app reveals nothing about files: every file route answers th
 | P8 | `Referrer-Policy: same-origin`; no crawler opt-out. | Info | `no-referrer`; `X-Robots-Tag: noindex, nofollow, noarchive`. |
 | P9 | After sign-out, the "return to" folder stayed in history state. | Low | Cleared on sign-out; no return-to path is stored. |
 
+## Round 2: maximum hardening (same day, Cloudflare kept)
+Harry chose to keep Cloudflare Tunnel + Access and harden it rather than move to a private network.
+
+| # | Change | Why |
+|---|---|---|
+| H1 | With Access configured, **every** request except `/healthz` needs a valid Access token, including the sign-in page and static files. | Someone who reaches the container directly (LAN, a misrouted tunnel hostname) gets a bare 403 and learns nothing, not even that a sign-in page exists. |
+| H2 | `CF_ACCESS_ALLOWED_EMAILS`: the app checks the Access identity against your own list on every request. | A second lock if the Access policy is ever loosened by mistake. |
+| H3 | Production refuses sign-in unless Access validation is configured (`ALLOW_WITHOUT_CF_ACCESS=true` to override for LAN-only use). | Fail closed instead of silently running without the edge check. |
+| H4 | Thumbnails and media are `no-store` by default (`MEDIA_BROWSER_CACHE=true` to re-enable caching). | No copies on the device's disk at all. |
+| H5 | Defaults: idle timeout 15 min (was 30), absolute 8 h (was 12), audit retention 30 days (was 90). | Shorter windows for an unattended or stolen session; less history kept. |
+| H6 | Sessions no longer store IP address or browser; only the audit log keeps the sign-in IP, for the retention period. | Less personal data at rest. |
+| H7 | **Sign out everywhere** (`POST /api/auth/logout-all` + button). | End a session left open on another device. |
+| H8 | `Permissions-Policy` disables camera, microphone, location, payment, USB, topics. | Defence in depth. |
+| H9 | `docs/HARDENING.md`: Cloudflare, tunnel, DSM, router and account settings with SSH commands. | Most of the remaining risk is configuration outside the app. |
+
 ## Checked and fine
 - Session ids: 256-bit random, only a SHA-256 is stored; `HttpOnly`, `Secure`, `SameSite=Strict`, `__Host-` prefix. DSM sid/SynoToken never reach the browser and are AES-GCM encrypted at rest.
 - CSRF: custom header + Origin check + session-bound HMAC token.
@@ -28,7 +43,7 @@ Before sign-in, the app reveals nothing about files: every file route answers th
 - `npm audit --omit=dev`: 0 vulnerabilities.
 
 ## Remaining risks (accepted or need Harry)
-1. **Cloudflare Access must be on and narrow.** It is the only thing between the internet and the sign-in page. Confirm `CF_ACCESS_TEAM_DOMAIN` and `CF_ACCESS_AUD` are set, and that the Access policy allows only your own email addresses.
+1. **Cloudflare Access must be on and narrow** (now enforced by the app in production; see `HARDENING.md` §2). It is the only thing between the internet and the sign-in page. Confirm `CF_ACCESS_TEAM_DOMAIN` and `CF_ACCESS_AUD` are set, and that the Access policy allows only your own email addresses.
 2. **Port binding.** Keep `HOST_BIND=127.0.0.1` (the default) unless cloudflared runs on another machine, and never forward port 8090 on the router.
 3. **Cloudflare terminates TLS**, so Cloudflare itself can technically see traffic. Inherent to Tunnel; refs keep names out of what Cloudflare logs.
 4. **Old browser history.** Folder URLs visited before v0.2.1 are still in your browser history. Clear history for the site once.

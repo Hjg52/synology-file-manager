@@ -128,6 +128,8 @@ export const endpoints = {
   session: () => api<SessionInfo>("/api/auth/session"),
   login: (body: { username: string; password: string; otp?: string }) => api<SessionInfo>("/api/auth/login", { method: "POST", body }),
   logout: () => api<{ authenticated: false }>("/api/auth/logout", { method: "POST", body: {} }),
+  /** Ends every session of this account, on all browsers and devices. */
+  logoutAll: () => api<{ authenticated: false; ended: number }>("/api/auth/logout-all", { method: "POST", body: {} }),
   info: () => api<{ username: string; hostname?: string; supportSharing: boolean }>("/api/files/info"),
   shares: () => api<Listing>("/api/files/shares?limit=500"),
   /** POSTed so the folder path stays out of the URL. */

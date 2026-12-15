@@ -9,6 +9,7 @@ interface AuthState {
   notice?: string;
   signedIn: (s: SessionInfo) => void;
   signOut: () => Promise<void>;
+  signOutEverywhere: () => Promise<void>;
 }
 
 const Ctx = createContext<AuthState | null>(null);
@@ -71,7 +72,15 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     }
   }, [reset]);
 
-  const value = useMemo(() => ({ status, username, notice, signedIn, signOut }), [status, username, notice, signedIn, signOut]);
+  const signOutEverywhere = useCallback(async () => {
+    try {
+      await endpoints.logoutAll();
+    } finally {
+      reset("You've been signed out on all your devices.");
+    }
+  }, [reset]);
+
+  const value = useMemo(() => ({ status, username, notice, signedIn, signOut, signOutEverywhere }), [status, username, notice, signedIn, signOut, signOutEverywhere]);
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>;
 }
 

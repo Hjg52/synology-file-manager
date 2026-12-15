@@ -10,7 +10,7 @@ Live on the DS223 behind Cloudflare Tunnel + Access since 2026-12-14 (sign-in, b
 - Browse shared folders (list/grid, sort, filter, breadcrumbs, keyboard nav, properties), streamed download.
 - Media: thumbnails, picture viewer, video/audio streaming with seeking, loop, slideshow.
 - v0.2.0: upload (chunked, resumable, drag-and-drop, conflict → Replace), new folder, rename, copy/move/delete with progress and cancel, zip download, recursive DSM search, multi-select (Ctrl/Shift/checkboxes, Ctrl+A) with a selection toolbar, Delete/F2 shortcuts, favourites and recently opened files (server, per user).
-- v0.2.1 privacy hardening (see `docs/SECURITY_REVIEW_2026-12-15.md`): no file or folder names in URLs, browser history, server logs or browser storage; session-bound download links; recents stored per user on the server; cache cleared on sign-out; anonymous status reduced to configured/reachable.
+- v0.2.1 privacy hardening (see `docs/SECURITY_REVIEW_2026-12-15.md`): no file or folder names in URLs, browser history, server logs or browser storage; session-bound download links; recents stored per user on the server; cache cleared on sign-out; anonymous status reduced to configured/reachable. Round 2 (same version): Access token required for every route incl. the sign-in page, `CF_ACCESS_ALLOWED_EMAILS`, production fails closed without Access, no media caching, 15 min / 8 h sessions, 30-day audit, sign out everywhere. Ops checklist: `docs/HARDENING.md`.
 - `scripts/update-nas.sh` updates the NAS from GitHub keeping `.env`.
 
 ## Not done / known gaps
@@ -20,7 +20,7 @@ Live on the DS223 behind Cloudflare Tunnel + Access since 2026-12-14 (sign-in, b
 - Filter/search box is hidden on phone-width screens.
 
 ## Next step
-Merge the v0.2.1 privacy PR, publish the NAS build, update the NAS, clear the site's old browser history once, confirm Cloudflare Access settings (see the review's "Remaining risks"). Then:
+Merge the v0.2.1 privacy PR, publish the NAS build, update the NAS, work through `docs/HARDENING.md` (sets `.env` keys before the update), clear the site's old browser history once. Then:
 Harry tries each write operation once on the NAS and runs the two-account live test (`scripts/live-permission-test.mjs`, now 31 checks incl. link replay).
 
 ## Resume notes for future sessions

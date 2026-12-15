@@ -68,3 +68,6 @@ Goal: nobody but the signed-in user can learn file or folder names, from any van
 - **Recents server-side** (`recents` table, 12 per user), so names don't linger in a shared browser. Legacy `recent:*` localStorage keys are deleted on load.
 - **Browser leftovers.** `Clear-Site-Data: "cache"` whenever the session cookie is cleared (sign-out, expiry, identity mismatch); session cookie no longer has `Max-Age`; `Referrer-Policy: no-referrer`; `X-Robots-Tag: noindex, nofollow, noarchive`.
 - **Anonymous status** reduced to configured + reachable once setup is complete.
+
+### TD-018 Maximum hardening behind Cloudflare (2026-12-15)
+Harry was offered a private network (Tailscale, removes Cloudflare from the data path) and chose to keep Cloudflare Tunnel + Access, hardened. App side: the Access gate now covers every route but `/healthz` (static files included); `CF_ACCESS_ALLOWED_EMAILS` re-checks the identity in the app; production fails closed without Access (`ALLOW_WITHOUT_CF_ACCESS` escape hatch for LAN-only); media/thumbnails `no-store` by default (`MEDIA_BROWSER_CACHE`); defaults idle 15 min / absolute 8 h / audit 30 days; sessions keep no IP or user agent; "sign out everywhere"; `Permissions-Policy`. Ops side: `docs/HARDENING.md`. Tailscale stays the documented upgrade path if Cloudflare's visibility becomes unacceptable.
