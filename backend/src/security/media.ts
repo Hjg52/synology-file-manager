@@ -49,6 +49,33 @@ export function inlineType(path: string): string | null {
   return INLINE[extOf(path)] ?? null;
 }
 
+/**
+ * Documents the viewer renders itself (PDF via pdf.js on a canvas, text as
+ * plain text). They are sent as opaque bytes for the app's own fetch:
+ * application/octet-stream + attachment, so opening the URL directly can
+ * only download it, never render it on our origin.
+ */
+export const TEXT_EXT = new Set([
+  ...["txt", "text", "md", "markdown", "log", "csv", "tsv", "json", "jsonl", "yaml", "yml", "toml", "ini", "conf", "cfg", "env", "properties"],
+  ...["xml", "html", "htm", "svg", "css", "scss", "js", "mjs", "cjs", "ts", "tsx", "jsx", "vue", "py", "rb", "go", "rs", "java", "kt", "c", "h", "cpp", "hpp", "cc", "cs"],
+  ...["php", "pl", "lua", "r", "swift", "sql", "sh", "bash", "zsh", "ps1", "bat", "srt", "vtt", "gitignore", "dockerfile", "makefile", "nfo", "rtf", "tex"],
+]);
+
+export function docKind(path: string): "pdf" | "text" | null {
+  const e = extOf(path);
+  if (e === "pdf") return "pdf";
+  const name = path.slice(path.lastIndexOf("/") + 1).toLowerCase();
+  if (TEXT_EXT.has(e) || TEXT_EXT.has(name.replace(/^\./, ""))) return "text";
+  return null;
+}
+
+/** Content-Type and disposition for /stream, or null when the file can't be previewed. */
+export function previewType(path: string): { type: string; inline: boolean } | null {
+  const media = inlineType(path);
+  if (media) return { type: media, inline: true };
+  return docKind(path) ? { type: "application/octet-stream", inline: false } : null;
+}
+
 export function canThumb(path: string): boolean {
   return THUMBABLE.has(extOf(path));
 }

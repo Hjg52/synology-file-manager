@@ -2,7 +2,7 @@ import type { FastifyPluginAsync } from "fastify";
 import { z } from "zod";
 import type { Services } from "../app.js";
 import { baseName, contentDisposition, DsmPath } from "../security/paths.js";
-import { canThumb, inlineType, parseRange, Semaphore } from "../security/media.js";
+import { canThumb, inlineType, parseRange, previewType, Semaphore } from "../security/media.js";
 import { byteSlice } from "../security/byteSlice.js";
 import { AppError } from "../errors.js";
 import { requireSession } from "./guard.js";
@@ -105,8 +105,10 @@ export const fileRoutes =
     app.get("/stream", async (req, reply) => {
       const q = { path: pathFromRef(s, req, RefQuery.parse(req.query).r) };
       await guardPath(s, req, q.path);
-      const type = inlineType(q.path);
-      if (!type) throw new AppError("INVALID_REQUEST", "This file type can't be previewed. Download it instead.");
+      const preview = previewType(q.path);
+      if (!preview) throw new AppError("INVALID_REQUEST", "This file type can't be previewed. Download it instead.");
+      const { type } = preview;
+      const disposition = preview.inline ? "inline" : "attachment";
       const range = parseRange(typeof req.headers.range === "string" ? req.headers.range : undefined);
       const v = await vaultAt(s, req, q.path);
       if (v) {
@@ -114,7 +116,7 @@ export const fileRoutes =
         if (!e || e.dir) throw new AppError("NOT_FOUND", "That file doesn't exist.");
         const size = e.size ?? 0;
         reply.header("content-type", type);
-        reply.header("content-disposition", contentDisposition(baseName(q.path), "inline"));
+        reply.header("content-disposition", contentDisposition(baseName(q.path), disposition));
         reply.header("x-content-type-options", "nosniff");
         reply.header("content-security-policy", "sandbox; default-src 'none'");
         reply.header("cache-control", "no-store");
@@ -140,7 +142,7 @@ export const fileRoutes =
       reply.raw.on("close", () => res.body.destroy());
 
       reply.header("content-type", type);
-      reply.header("content-disposition", contentDisposition(baseName(q.path), "inline"));
+      reply.header("content-disposition", contentDisposition(baseName(q.path), disposition));
       reply.header("x-content-type-options", "nosniff");
       reply.header("content-security-policy", "sandbox; default-src 'none'");
       reply.header("cache-control", s.config.MEDIA_BROWSER_CACHE ? "private, max-age=300" : "no-store");

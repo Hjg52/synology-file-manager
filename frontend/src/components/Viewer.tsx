@@ -1,15 +1,18 @@
-import { useCallback, useEffect, useRef, useState } from "react";
-import { ChevronLeft, ChevronRight, Download, Loader2, Pause, Play, Repeat, X } from "lucide-react";
+import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
+import { ChevronLeft, ChevronRight, Download, ListMusic, Loader2, Pause, Play, Repeat, WrapText, X } from "lucide-react";
 import { endpoints, type FileItem } from "../api/client";
 import { mediaKind } from "../lib/media";
 
 const SLIDE_MS = 5000;
+const TEXT_MAX = 512 * 1024;
+const PdfView = lazy(() => import("./PdfView"));
 
 /**
- * Full-screen viewer for pictures, video and audio in the current folder.
+ * Full-screen viewer for pictures, video, audio, PDFs and text in the current folder.
  * - Previous/next (arrows, swipe) wrap around the folder.
  * - Loop repeats the current video or song.
  * - Slideshow advances through every picture and video, looping back to the start.
+ * - Songs play one after another (the folder's audio files are the playlist).
  * Media streams from the NAS through /api/files/stream (seekable), never
  * downloaded in full first.
  */
@@ -34,9 +37,9 @@ export function Viewer({ items, startPath, onClose }: { items: FileItem[]; start
 
   const go = useCallback((delta: number) => setIndex((i) => (i + delta + count) % count), [count]);
 
-  // Slideshow timer for pictures; videos advance when they end.
+  // Slideshow timer for pictures; videos advance when they end. Documents never auto-advance.
   useEffect(() => {
-    if (!slideshow || count < 2 || kind === "video" || kind === "audio" || loading) return;
+    if (!slideshow || count < 2 || (kind !== "image" && kind !== "image-thumb") || loading) return;
     const t = setTimeout(() => go(1), SLIDE_MS);
     return () => clearTimeout(t);
   }, [slideshow, index, kind, loading, go, count]);
@@ -72,6 +75,13 @@ export function Viewer({ items, startPath, onClose }: { items: FileItem[]; start
       prev?.focus();
     };
   }, [go, onClose]);
+
+  // Audio playlist: the folder's songs in order; at the end of one, the next plays.
+  const tracks = items.map((it, i) => ({ it, i })).filter(({ it }) => mediaKind(it.name, it.isDir) === "audio");
+  const nextTrack = () => {
+    const later = tracks.find((t) => t.i > index) ?? (slideshow ? tracks[0] : undefined);
+    if (later && later.i !== index) setIndex(later.i);
+  };
 
   const src = kind === "image-thumb" ? endpoints.thumbUrl(item.ref, "large", item.modifiedAt) : endpoints.streamUrl(item.ref);
   const btn = "inline-flex h-9 items-center gap-1.5 rounded-lg px-2.5 text-[13px] text-white/85 hover:bg-white/10 hover:text-white";
@@ -150,7 +160,7 @@ export function Viewer({ items, startPath, onClose }: { items: FileItem[]; start
             onEnded={() => slideshow && !loop && count > 1 && go(1)}
           />
         ) : kind === "audio" ? (
-          <div className="w-full max-w-md text-center">
+          <div className="flex max-h-full w-full max-w-md flex-col text-center">
             <p className="mb-4 truncate text-lg font-medium">{item.name}</p>
             <audio
               key={item.path}
@@ -158,11 +168,36 @@ export function Viewer({ items, startPath, onClose }: { items: FileItem[]; start
               controls
               autoPlay
               loop={loop}
-              className="w-full"
+              className="w-full shrink-0"
               onError={() => setFailed(true)}
-              onEnded={() => slideshow && !loop && count > 1 && go(1)}
+              onEnded={() => !loop && nextTrack()}
             />
+            {tracks.length > 1 && (
+              <ol className="mt-5 min-h-0 overflow-auto rounded-lg bg-white/5 py-1 text-left text-[13px]" aria-label="Playlist">
+                <li className="flex items-center gap-2 px-3 py-1.5 text-xs text-white/50">
+                  <ListMusic size={14} /> Plays through the folder ({tracks.length} songs)
+                </li>
+                {tracks.map((t, n) => (
+                  <li key={t.it.path}>
+                    <button
+                      className={`flex w-full items-center gap-3 px-3 py-1.5 hover:bg-white/10 ${t.i === index ? "text-white" : "text-white/70"}`}
+                      aria-current={t.i === index}
+                      onClick={() => setIndex(t.i)}
+                    >
+                      <span className="tabular w-5 text-right text-white/40">{t.i === index ? "▶" : n + 1}</span>
+                      <span className="truncate">{t.it.name}</span>
+                    </button>
+                  </li>
+                ))}
+              </ol>
+            )}
           </div>
+        ) : kind === "pdf" ? (
+          <Suspense fallback={null}>
+            <PdfView key={item.path} fileRef={item.ref} onReady={() => setLoading(false)} onError={() => setFailed(true)} />
+          </Suspense>
+        ) : kind === "text" ? (
+          <TextView key={item.path} fileRef={item.ref} onReady={() => setLoading(false)} onError={() => setFailed(true)} />
         ) : (
           <img
             key={item.path}
@@ -196,6 +231,43 @@ export function Viewer({ items, startPath, onClose }: { items: FileItem[]; start
           </>
         )}
       </div>
+    </div>
+  );
+}
+
+/** Plain-text preview: the first 512 KB, shown as text (never parsed as HTML or Markdown). */
+function TextView({ fileRef, onReady, onError }: { fileRef: string; onReady: () => void; onError: () => void }) {
+  const [data, setData] = useState<{ text: string; truncated: boolean } | null>(null);
+  const [wrap, setWrap] = useState(true);
+  useEffect(() => {
+    const ctl = new AbortController();
+    endpoints.readText(fileRef, TEXT_MAX, ctl.signal).then(
+      (d) => {
+        setData(d);
+        onReady();
+      },
+      (e: unknown) => (e as Error).name !== "AbortError" && onError(),
+    );
+    return () => ctl.abort();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [fileRef]);
+  if (!data) return null;
+  return (
+    <div className="relative flex h-full w-full max-w-5xl flex-col">
+      <button
+        className={`absolute right-5 top-2 z-10 inline-flex h-8 items-center gap-1.5 rounded-lg bg-black/60 px-2.5 text-xs ${wrap ? "text-white" : "text-white/70"} hover:bg-black/80`}
+        aria-pressed={wrap}
+        onClick={() => setWrap((w) => !w)}
+      >
+        <WrapText size={14} /> Wrap
+      </button>
+      <pre
+        tabIndex={0}
+        className={`min-h-0 flex-1 overflow-auto rounded-md bg-[#15191c] p-4 pt-11 font-mono text-[12.5px] leading-relaxed text-white/90 ${wrap ? "whitespace-pre-wrap break-words" : "whitespace-pre"}`}
+      >
+        {data.text}
+      </pre>
+      {data.truncated && <p className="mt-2 text-center text-xs text-white/50">Showing the first 512 KB. Download the file to see all of it.</p>}
     </div>
   );
 }

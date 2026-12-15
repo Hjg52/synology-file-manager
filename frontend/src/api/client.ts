@@ -168,6 +168,19 @@ export const endpoints = {
     api<Listing>("/api/files/list", { method: "POST", body: { path: p.path, offset: p.offset ?? 0, limit: p.limit ?? 200, sortBy: p.sortBy, sortDir: p.sortDir } }),
   downloadUrl: (ref: string) => `/api/files/download?${new URLSearchParams({ r: ref })}`,
   streamUrl: (ref: string) => `/api/files/stream?${new URLSearchParams({ r: ref })}`,
+  /** First `max` bytes of a text file, decoded as UTF-8, for the text preview. */
+  readText: async (ref: string, max: number, signal?: AbortSignal): Promise<{ text: string; truncated: boolean }> => {
+    const res = await fetch(`/api/files/stream?${new URLSearchParams({ r: ref })}`, {
+      credentials: "same-origin",
+      headers: { range: `bytes=0-${max - 1}` },
+      signal,
+    });
+    if (res.status === 401) throw new ApiError("UNAUTHENTICATED", "Please sign in.", 401);
+    if (!res.ok) throw new ApiError("INTERNAL", "This file can't be shown.", res.status);
+    const total = Number(res.headers.get("content-range")?.split("/")[1] ?? NaN);
+    const buf = new Uint8Array(await res.arrayBuffer()).subarray(0, max);
+    return { text: new TextDecoder("utf-8").decode(buf), truncated: res.status === 206 && total > max };
+  },
   /** Folders or several items as one zip, built by DSM. */
   archiveUrl: (refs: string[]) => {
     const q = new URLSearchParams();
