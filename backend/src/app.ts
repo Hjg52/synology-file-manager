@@ -127,7 +127,7 @@ export async function buildApp(deps: AppDeps): Promise<{ app: FastifyInstance; s
 
   const locks = new FolderLocks(db, deps.lockKey ?? loadLockKey(config.FOLDER_LOCK_KEY_FILE ?? join(config.DATA_DIR, "folder-locks.key")), deps.now);
 
-  const vaults = files ? new Vaults(files, locks, logger, { pushTimeoutMs: config.UPLOAD_PUSH_TIMEOUT_MINUTES * 60_000, tmpDir: join(config.DATA_DIR, "vault-tmp") }) : null;
+  const vaults = files ? new Vaults(files, locks, logger, { pushTimeoutMs: config.UPLOAD_PUSH_TIMEOUT_MINUTES * 60_000, tmpDir: join(config.DATA_DIR, "vault-tmp"), hold: dsm ? (d) => dsm.hold(d) : undefined }) : null;
 
   const services: Services = { config, dsm, files, sessions, crypto, audit, throttle, cookieName, db, tasks, uploads, locks, vaults };
 

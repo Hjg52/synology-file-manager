@@ -83,7 +83,7 @@ export class Vaults {
     private readonly files: FileStation,
     private readonly locks: FolderLocks,
     logger: Logger,
-    private readonly opts: { pushTimeoutMs: number; tmpDir?: string },
+    private readonly opts: { pushTimeoutMs: number; tmpDir?: string; hold?: (dsm: DsmSession) => () => void },
   ) {
     this.log = logger.child({ module: "vault" });
     if (opts.tmpDir) {
@@ -485,12 +485,14 @@ export class Vaults {
     }
   }
 
-  private startJob(lock: Lock, kind: JobStatus["kind"], run: (st: JobStatus) => Promise<void>): JobStatus {
+  private startJob(dsm: DsmSession, lock: Lock, kind: JobStatus["kind"], run: (st: JobStatus) => Promise<void>): JobStatus {
     const prev = this.jobs.get(lock.vaultId!);
     if (prev?.running) throw new AppError("CONFLICT", "This folder is already being converted.");
     const st: JobStatus = { kind, running: true, done: 0, total: 0, bytesDone: 0, bytesTotal: 0 };
     this.jobs.set(lock.vaultId!, st);
     this.jobRoots.set(lock.vaultId!, lock.path);
+    // The job keeps its DSM sign-in until it ends, even if the browser signs out or times out.
+    const release = this.opts.hold?.(dsm) ?? (() => undefined);
     void run(st)
       .catch((err: unknown) => {
         st.error = err instanceof AppError ? err.message : "Something went wrong. Press Resume to continue where it stopped.";
@@ -499,6 +501,7 @@ export class Vaults {
       .finally(() => {
         st.running = false;
         st.finishedAt = Date.now();
+        release();
       });
     return st;
   }
@@ -521,7 +524,7 @@ export class Vaults {
    */
   encrypt(dsm: DsmSession, lock: Lock, fk: Buffer): JobStatus {
     const key = Buffer.from(fk);
-    return this.startJob(lock, "encrypt", async (st) => {
+    return this.startJob(dsm, lock, "encrypt", async (st) => {
       try {
         await this.mutate(dsm, lock, key, (idx) => {
           if (idx.state === "encrypted" || idx.state === "decrypting") throw new AppError("CONFLICT", "This folder is already encrypted.");
@@ -619,7 +622,7 @@ export class Vaults {
    */
   finish(dsm: DsmSession, lock: Lock, fk: Buffer): JobStatus {
     const key = Buffer.from(fk);
-    return this.startJob(lock, "finish", async (st) => {
+    return this.startJob(dsm, lock, "finish", async (st) => {
       try {
         const idx0 = await this.loadIndex(dsm, lock, key, true);
         if (idx0.state !== "copies" && idx0.state !== "encrypting") throw new AppError("CONFLICT", "Run step 1 (encrypt) first.");
@@ -682,7 +685,7 @@ export class Vaults {
   /** Turns an encrypted folder back into a normal one. Resumable. */
   decrypt(dsm: DsmSession, lock: Lock, fk: Buffer, onDone: () => Promise<void>): JobStatus {
     const key = Buffer.from(fk);
-    return this.startJob(lock, "decrypt", async (st) => {
+    return this.startJob(dsm, lock, "decrypt", async (st) => {
       try {
         await this.mutate(dsm, lock, key, (x) => {
           if (x.state === "encrypting" || x.state === "copies") throw new AppError("CONFLICT", "The originals are still in the folder: just remove the encryption instead.");

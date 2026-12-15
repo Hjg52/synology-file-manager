@@ -27,7 +27,7 @@ export function requireSession(s: Services) {
     // existing session (e.g. a cookie replayed from another Access user).
     if (session.edgeIdentity && req.edgeIdentity !== session.edgeIdentity) {
       await s.sessions.destroy(session.id);
-      void s.dsm.logout(session.dsm);
+      void s.dsm.logout(session.dsm, { force: true });
       clearSessionCookie(reply, s.cookieName, s.config.COOKIE_SECURE);
       s.audit.record({ event: "edge_identity_mismatch", outcome: "failure", username: session.username, ip: req.ip });
       throw new AppError("UNAUTHENTICATED", "Please sign in again.");

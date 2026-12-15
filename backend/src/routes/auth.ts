@@ -90,12 +90,15 @@ export const authRoutes =
     // Ends every session of this account (other browsers and devices too).
     app.post("/logout-all", { preHandler: requireSession(s) }, async (req, reply) => {
       const session = req.appSession!;
+      // Also stops this account's encryption jobs (they would otherwise keep going after sign-out).
+      const locks = await s.locks.forUser(session.username).catch(() => []);
+      s.vaults?.stop(locks.map((l) => l.vaultId));
       const ended = await s.sessions!.destroyAllFor(session.username);
       s.tasks.dropOwner(session.id);
       s.locks.lockAll(session.id);
       await s.uploads?.dropOwner(session.id);
       // Other sessions' staged uploads and task tracking are swept on schedule.
-      for (const dsm of ended) if (dsm) void s.dsm!.logout(dsm);
+      for (const dsm of ended) if (dsm) void s.dsm!.logout(dsm, { force: true });
       clearSessionCookie(reply, s.cookieName, s.config.COOKIE_SECURE);
       s.audit.record({ event: "logout", outcome: "success", username: session.username, ip: req.ip, detail: `all sessions (${ended.length})` });
       return { authenticated: false, ended: ended.length };
@@ -113,7 +116,7 @@ export const authRoutes =
       const ended = await s.sessions!.destroyAllFor(session.username);
       s.tasks.dropOwner(session.id);
       await s.uploads?.dropOwner(session.id);
-      for (const dsm of ended) if (dsm) void s.dsm!.logout(dsm);
+      for (const dsm of ended) if (dsm) void s.dsm!.logout(dsm, { force: true });
       clearSessionCookie(reply, s.cookieName, s.config.COOKIE_SECURE);
       reply.header("clear-site-data", '"cache", "cookies", "storage"');
       s.audit.record({ event: "logout", outcome: "success", username: session.username, ip: req.ip, detail: `panic (${ended.length})` });

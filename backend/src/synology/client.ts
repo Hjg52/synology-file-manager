@@ -100,6 +100,12 @@ export class DsmClient {
   private readonly discoveryTtlMs: number;
   private apiCache: { at: number; map: DsmApiMap } | null = null;
   private inflightDiscovery: Promise<DsmApiMap> | null = null;
+  /**
+   * DSM sessions a background job (folder encryption) is still using. A normal
+   * sign-out or timeout of such a session is put off until the job ends, so
+   * the job can finish after the browser is gone (TD-030).
+   */
+  private readonly held = new Map<string, { count: number; ended: boolean; forced: boolean; session: DsmSession }>();
 
   constructor(opts: DsmClientOptions) {
     this.baseUrl = opts.baseUrl;
@@ -192,7 +198,35 @@ export class DsmClient {
   }
 
   /** Best-effort logout; failures are logged, never thrown. */
-  async logout(session: DsmSession): Promise<void> {
+  /** Keep this DSM session signed in until the returned release() runs. */
+  hold(session: DsmSession): () => void {
+    const h = this.held.get(session.sid) ?? { count: 0, ended: false, forced: false, session };
+    h.count++;
+    this.held.set(session.sid, h);
+    let done = false;
+    return () => {
+      if (done) return;
+      done = true;
+      if (--h.count > 0) return;
+      this.held.delete(session.sid);
+      if (h.ended && !h.forced) void this.logout(session);
+    };
+  }
+
+  /**
+   * Ends the DSM session. If a background job still holds it, a normal logout
+   * waits for the job to end; `force` (panic, sign out everywhere) never waits.
+   */
+  async logout(session: DsmSession, opts: { force?: boolean } = {}): Promise<void> {
+    const h = this.held.get(session.sid);
+    if (h) {
+      if (!opts.force) {
+        h.ended = true;
+        this.log.info("DSM sign-out put off until a running encryption job finishes");
+        return;
+      }
+      h.forced = true;
+    }
     try {
       const { path, version } = await this.resolve("SYNO.API.Auth");
       const env = await this.post(this.url(path), toForm({ api: "SYNO.API.Auth", version, method: "logout", session: DSM_SESSION_NAME, ...sessionParams(session) }), sessionHeaders(session));
