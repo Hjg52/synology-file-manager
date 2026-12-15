@@ -4,7 +4,7 @@ import { useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-quer
 import {
   ArrowDown, ArrowUp, ChevronRight, Clock, Copy, Download, Eye, FileArchive, FolderInput, FolderLock, FolderOpen, FolderPlus, HardDrive, Info, KeyRound, LayoutGrid, List, Lock, LockOpen, LogOut, Menu, Monitor, Moon,
   MoreHorizontal, Pencil, Play, Plus, RefreshCw, Search, Star, StarOff, Sun, Trash2, Upload, X,
-  ShieldCheck,
+  ShieldCheck, EyeOff,
 } from "lucide-react";
 import { ApiError, endpoints, isLocked, type FileItem, type SortBy, type SortDir } from "../api/client";
 import { useAuth } from "../lib/auth";
@@ -25,6 +25,7 @@ const PAGE = 200;
 type View = "list" | "grid";
 
 export function BrowserPage() {
+  const { panic } = useAuth();
   // The current folder lives in this tab's history entry (history.state), not
   // in the URL: the address bar always shows /browse, so folder names never
   // reach browser history, synced history, autocomplete or screenshots of the
@@ -471,6 +472,9 @@ export function BrowserPage() {
                 <LockOpen size={15} />
               </IconButton>
             )}
+            <IconButton label="Panic: hide everything and sign out (or press Esc three times)" onClick={panic} className="text-danger">
+              <EyeOff size={15} />
+            </IconButton>
             <IconButton label="Refresh" onClick={() => (search ? results.refetch() : path === null ? shares.refetch() : listing.refetch())}>
               <RefreshCw size={15} className={listing.isFetching || shares.isFetching || (search && !results.data?.finished) ? "animate-spin" : ""} />
             </IconButton>

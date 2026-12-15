@@ -10,6 +10,8 @@ interface AuthState {
   signedIn: (s: SessionInfo) => void;
   signOut: () => Promise<void>;
   signOutEverywhere: () => Promise<void>;
+  /** Hide everything at once, lock all folders, end every session, leave the page. */
+  panic: () => void;
 }
 
 const Ctx = createContext<AuthState | null>(null);
@@ -87,7 +89,43 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     }
   }, [reset]);
 
-  const value = useMemo(() => ({ status, username, notice, signedIn, signOut, signOutEverywhere }), [status, username, notice, signedIn, signOut, signOutEverywhere]);
+  const panic = useCallback(() => {
+    // Wipe the screen first, before anything that could wait on the network.
+    document.title = "";
+    document.body.replaceChildren();
+    // Starts the request (it reads the CSRF token now, before it is cleared).
+    const done = endpoints.panic();
+    qc.clear();
+    setCsrfToken(null);
+    try {
+      localStorage.clear();
+      sessionStorage.clear();
+    } catch {
+      /* storage unavailable */
+    }
+    window.history.replaceState(null, "", "/");
+    // The server also sends Clear-Site-Data (cache, cookies, storage).
+    void done.finally(() => window.location.replace("about:blank"));
+  }, [qc]);
+
+  // Escape three times within a second is the keyboard panic button.
+  useEffect(() => {
+    if (status !== "authenticated") return;
+    let presses: number[] = [];
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      const now = Date.now();
+      presses = [...presses.filter((t) => now - t < 1000), now];
+      if (presses.length >= 3) panic();
+    };
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
+  }, [status, panic]);
+
+  const value = useMemo(
+    () => ({ status, username, notice, signedIn, signOut, signOutEverywhere, panic }),
+    [status, username, notice, signedIn, signOut, signOutEverywhere, panic],
+  );
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>;
 }
 

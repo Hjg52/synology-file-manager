@@ -57,3 +57,4 @@ Locked folders appear in listings as `{name: <disguise or real name>, path: "loc
 `FileItem`: `{name, path, isDir, size?, modifiedAt? (unix s), createdAt?, ext?, access?: {read, write, delete}}`. `access` is DSM's ACL summary for display only; DSM re-checks every operation.
 
 Session-type failures return 401 `SESSION_EXPIRED` or `UNAUTHENTICATED`; permission failures return 403 `FORBIDDEN`.
+| POST | `/api/auth/panic` | cookie + CSRF | Panic button: lock all folders in every session, stop encryption jobs, end every session of the account (DSM too). Answers `Clear-Site-Data: "cache", "cookies", "storage"`. |

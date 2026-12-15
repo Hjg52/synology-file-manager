@@ -221,4 +221,33 @@ describe("encrypted folders", () => {
     expect((await call("POST", `/api/files/locks/${id}/encrypt`, { password: "nope" })).statusCode).toBe(401);
     expect(nasNames("/home/Notes")).not.toContain(".sfm-vault");
   });
+
+  it("panic button locks every session, stops jobs and ends all sessions", async () => {
+    const id = await setup();
+    await encryptFully(id);
+    // A second browser of the same account, also unlocked.
+    const r = await login(h, "alice", "alice-pw");
+    const phone = { cookie: r.cookie!, csrf: r.body.csrfToken! };
+    const asPhone = (url: string, payload: unknown = {}) =>
+      h.app.inject({ method: "POST", url, cookies: { "__Host-sfm_session": phone.cookie }, headers: { "x-csrf-token": phone.csrf }, payload: payload as never });
+    expect((await asPhone(`/api/files/locks/${id}/unlock`, { password: PW })).statusCode).toBe(200);
+    const unlockedMaps = () => [...((h.services.locks as unknown as { unlocked: Map<string, Map<string, Buffer | null>> }).unlocked.values())];
+    const keys = unlockedMaps().flatMap((m) => [...m.values()]).filter((k): k is Buffer => k !== null);
+    expect(keys.length).toBe(2);
+    // A running job is told to stop.
+    const lock = (await h.services.locks.forUser("alice"))[0]!;
+    const fakeJob = { kind: "decrypt", running: true, done: 0, total: 1, bytesDone: 0, bytesTotal: 0 };
+    (h.services.vaults as unknown as { jobs: Map<string, unknown> }).jobs.set(lock.vaultId!, fakeJob);
+
+    const out = await asPhone("/api/auth/panic");
+    expect(out.statusCode).toBe(200);
+    expect(out.headers["clear-site-data"]).toBe('"cache", "cookies", "storage"');
+    expect(unlockedMaps().length).toBe(0);
+    expect(keys.every((k) => k.every((b) => b === 0))).toBe(true);
+    expect(fakeJob).toMatchObject({ stopped: true });
+    expect((await call("GET", "/api/files/shares")).statusCode).toBe(401);
+    expect((await asPhone("/api/files/list", { path: "/home" })).statusCode).toBe(401);
+    const audit = h.db.$client.prepare("SELECT detail FROM audit_events WHERE event = 'logout'").all() as { detail: string }[];
+    expect(audit.map((a) => a.detail)).toContain("panic (2)");
+  });
 });

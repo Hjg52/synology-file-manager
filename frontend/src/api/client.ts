@@ -141,6 +141,26 @@ export const endpoints = {
   logout: () => api<{ authenticated: false }>("/api/auth/logout", { method: "POST", body: {} }),
   /** Ends every session of this account, on all browsers and devices. */
   logoutAll: () => api<{ authenticated: false; ended: number }>("/api/auth/logout-all", { method: "POST", body: {} }),
+  /** Panic button. keepalive: the request completes even if the page is gone. Never throws. */
+  panic: async (): Promise<void> => {
+    const token = csrfToken ?? "anonymous";
+    const ctl = new AbortController();
+    const timer = setTimeout(() => ctl.abort(), 4000);
+    try {
+      await fetch("/api/auth/panic", {
+        method: "POST",
+        headers: { "x-csrf-token": token, "content-type": "application/json" },
+        credentials: "same-origin",
+        body: "{}",
+        keepalive: true,
+        signal: ctl.signal,
+      });
+    } catch {
+      /* offline or timed out: the page is still wiped */
+    } finally {
+      clearTimeout(timer);
+    }
+  },
   info: () => api<{ username: string; hostname?: string; supportSharing: boolean }>("/api/files/info"),
   shares: () => api<Listing>("/api/files/shares?limit=500"),
   /** POSTed so the folder path stays out of the URL. */
