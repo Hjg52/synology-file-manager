@@ -30,6 +30,9 @@
 
 `audit_events` records: login success/failure (with reason code), logout, file operations (`file_op`: create folder, rename, copy, move, delete, upload, cancel, with paths; paths are kept in the table only, never written to stdout), session expiry, access denied (method + route + DSM code), CSRF rejection, rate limiting, Access identity mismatch. It never stores passwords, OTPs, sids, tokens or cookie values. Retained `AUDIT_RETENTION_DAYS` (default 30).
 
+## Signed-in devices
+Each app session keeps a coarse device label (for example "iPhone · Safari · passkey") taken from the browser's User-Agent at sign-in, for the Signed-in devices list. It is stored encrypted with the same key as the DSM session; no IP address or full User-Agent is kept. Sessions are named to the browser by a SHA-256 of the session id, so the list never exposes a usable session id. Only the account's own sessions are listed or can be ended (TD-034).
+
 ## Known limitations (prototype)
 
 - DSM Secure SignIn approve-sign-in / passkeys are not available through the documented API; TOTP is.

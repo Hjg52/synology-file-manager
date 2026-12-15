@@ -33,6 +33,27 @@ describe("DSM authentication", () => {
     expect(JSON.stringify(res.headers)).not.toContain(sid);
   });
 
+  it("lists this account's signed-in devices and can end another one", async () => {
+    const phone = await h.app.inject({ method: "POST", url: "/api/auth/login", headers: { "x-csrf-token": "login", "user-agent": "Mozilla/5.0 (iPhone; CPU iPhone OS 19_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/19.0 Mobile/15E148 Safari/604.1" }, payload: { username: "alice", password: "alice-pw" } });
+    const phoneCookie = phone.cookies.find((c) => c.name === "__Host-sfm_session")!.value;
+    const pc = await login(h, "alice", "alice-pw");
+    await login(h, "bob", "bob-pw");
+    const csrf = pc.body.csrfToken!;
+    const list = await h.app.inject({ method: "GET", url: "/api/auth/sessions", ...authed(pc.cookie!) });
+    const items = (list.json() as { items: { ref: string; device: string; current: boolean }[] }).items;
+    expect(items).toHaveLength(2); // bob's isn't shown
+    const other = items.find((i) => !i.current)!;
+    expect(other.device).toBe("iPhone · Safari · password");
+    expect(JSON.stringify(items)).not.toMatch(/Mozilla|127\.0\.0\.1/);
+    // Can't end your own this way, can't end someone else's.
+    const mine = items.find((i) => i.current)!;
+    expect((await h.app.inject({ method: "POST", url: `/api/auth/sessions/${mine.ref}/end`, ...authed(pc.cookie!, csrf) })).statusCode).toBe(400);
+    expect((await h.app.inject({ method: "POST", url: `/api/auth/sessions/${other.ref}/end`, ...authed(pc.cookie!, "bad") })).statusCode).toBe(403);
+    expect((await h.app.inject({ method: "POST", url: `/api/auth/sessions/${other.ref}/end`, ...authed(pc.cookie!, csrf) })).statusCode).toBe(200);
+    expect((await h.app.inject({ method: "GET", url: "/api/files/shares", ...authed(phoneCookie) })).statusCode).toBe(401);
+    expect((await h.app.inject({ method: "GET", url: "/api/files/shares", ...authed(pc.cookie!) })).statusCode).toBe(200);
+  });
+
   it("sends credentials to DSM in a POST body, never in the URL", async () => {
     await login(h, "alice", "alice-pw");
     const authReq = h.dsm.requests.find((r) => r.params.get("method") === "login")!;

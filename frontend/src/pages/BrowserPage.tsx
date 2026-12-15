@@ -15,6 +15,8 @@ import { LockDialog, LockSettingsDialog, UnlockDialog } from "../components/Lock
 import { EncryptionDialog } from "../components/EncryptionDialog";
 import { StorageDialog } from "../components/StorageDialog";
 import { PasskeysDialog } from "../components/PasskeysDialog";
+import { DevicesDialog } from "../components/DevicesDialog";
+import { TrashDialog } from "../components/TrashDialog";
 import { FileIcon, fileKind } from "../components/FileIcon";
 import { GridThumb, ListThumb } from "../components/Thumb";
 import { Viewer } from "../components/Viewer";
@@ -349,6 +351,9 @@ export function BrowserPage() {
           </Link>
           <button className={`${navCls(false)} w-full`} onClick={() => (setNavOpen(false), setDialog({ type: "storage" }))}>
             <PieChart size={16} strokeWidth={1.75} aria-hidden /> Storage
+          </button>
+          <button className={`${navCls(false)} w-full`} onClick={() => (setNavOpen(false), setDialog({ type: "trash" }))}>
+            <Trash2 size={16} strokeWidth={1.75} aria-hidden /> Recently deleted
           </button>
           <p className="mb-1 mt-5 px-2.5 text-xs font-medium text-ink-3">Shared folders</p>
           {shares.isLoading && (
@@ -722,6 +727,7 @@ export function BrowserPage() {
         />
       )}
       {dialog?.type === "lockSettings" && <LockSettingsDialog item={dialog.item} onDone={afterLockChange} onClose={() => setDialog(null)} />}
+      {dialog?.type === "trash" && <TrashDialog onClose={() => setDialog(null)} />}
       {dialog?.type === "storage" && (
         <StorageDialog
           onClose={() => setDialog(null)}
@@ -750,7 +756,8 @@ type Dialog =
   | { type: "unlock"; item: FileItem }
   | { type: "lockSettings"; item: FileItem }
   | { type: "encryption"; item: FileItem }
-  | { type: "storage" };
+  | { type: "storage" }
+  | { type: "trash" };
 
 const MENU_BTN = "flex w-full items-center gap-2.5 rounded-md px-2.5 py-1.5 text-left text-[13px] text-ink hover:bg-surface-2 disabled:opacity-40";
 const navCls = (active: boolean) =>
@@ -1245,6 +1252,7 @@ function UserFooter() {
   const [theme, setTheme] = useTheme();
   const [busy, setBusy] = useState(false);
   const [showPasskeys, setShowPasskeys] = useState(false);
+  const [showDevices, setShowDevices] = useState(false);
   const info = useQuery({ queryKey: ["info"], queryFn: endpoints.info, staleTime: 5 * 60_000 });
   const opts: { v: ThemePref; icon: typeof Sun; label: string }[] = [
     { v: "light", icon: Sun, label: "Light theme" },
@@ -1284,9 +1292,13 @@ function UserFooter() {
       >
         Sign out everywhere
       </button>
+      <button className="w-full rounded-md px-1 py-1 text-left text-xs text-ink-3 hover:text-ink" onClick={() => setShowDevices(true)}>
+        Signed-in devices
+      </button>
       <button className="w-full rounded-md px-1 py-1 text-left text-xs text-ink-3 hover:text-ink" onClick={() => setShowPasskeys(true)}>
         Passkeys
       </button>
+      {showDevices && createPortal(<DevicesDialog onClose={() => setShowDevices(false)} />, document.body)}
       {/* Portal: the sidebar is a transformed drawer on phones, which would trap a fixed dialog inside it. */}
       {showPasskeys && createPortal(<PasskeysDialog onClose={() => setShowPasskeys(false)} />, document.body)}
       <div className="mt-2 flex rounded-lg bg-surface-2 p-0.5" role="radiogroup" aria-label="Theme">

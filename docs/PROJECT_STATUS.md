@@ -1,6 +1,6 @@
 # Project status
 
-_Last updated: 2026-12-15 (v0.6.3)_
+_Last updated: 2026-12-15 (v0.6.4)_
 
 ## Where we are
 Live on the DS223 behind Cloudflare Tunnel + Access since 2026-12-14 (sign-in, browsing, downloads, media). v0.2.0 adds the file-manager features below; they pass automated tests against the fake DSM and a browser walkthrough, but **have not yet been exercised on the real NAS**.
@@ -14,6 +14,7 @@ Live on the DS223 behind Cloudflare Tunnel + Access since 2026-12-14 (sign-in, b
 - v0.3.0: password-locked folders with an optional disguise name, unlocked until the page is reloaded (TD-019); one click opens folders and media, Shift/Ctrl/right click selects (TD-020); home screen icon and web app manifest (TD-021).
 - v0.4.0: encrypted folders (TD-022): a locked folder can be converted in two verified steps so its files are stored AES-256-GCM encrypted on the NAS; browse, view, stream, upload, rename, delete and search inside it; decrypt back; standalone recovery script `scripts/decrypt-vault.mjs`. Upload staging is now encrypted at rest.
 - v0.5.0: panic button (TD-023), PDF/text previews and audio playlists (TD-024), storage dashboard (TD-025).
+- v0.6.4 (TD-034): signed-in devices list with per-device sign out; "Lock now" relocks the folder on all your devices; Recently deleted (DSM Recycle Bin: restore / delete for good), with locked folders' deleted files kept hidden; PIN confirm box no longer loses focus on iPhone.
 - v0.6.3: the page reloads itself once when the server reports a newer version (home-screen apps kept running old code after NAS updates).
 - v0.6.2: Bitwarden (no-PRF) passkeys work via a browser-held non-extractable key plus a PIN, this device only (TD-033); 5 wrong unlocks delete a passkey; browser-key passkeys need password + code after 30 days unused; clearer error names the passkey provider.
 - v0.6.1: panic button withdraws passkey sign-in on every device until it signs in with password + code again (TD-032).
@@ -23,7 +24,7 @@ Live on the DS223 behind Cloudflare Tunnel + Access since 2026-12-14 (sign-in, b
 - `scripts/update-nas.sh` updates the NAS from GitHub keeping `.env`.
 
 ## Not done / known gaps
-- Two-account live permission test (`scripts/live-permission-test.mjs`): still to run. Sharing links stay off until it passes.
+- Two-account live permission test (`scripts/live-permission-test.mjs`): Harry reports it was run on 2026-12-15; its results are not yet recorded in `docs/TEST_RESULTS.md`. Sharing links stay off until they are.
 - Live check of v0.2.0 write operations on the DS223 (DSM's Upload API and background-task shapes are from the official guide; the upload sends `_sid` in the multipart body and falls back to the query string if DSM rejects that).
 - Encrypted folders: copy/move in or out and zip downloads are refused for now. Not yet tried on the real NAS (try a small test folder first).
 - Folder upload (drag a whole folder), trusted-device 2FA.

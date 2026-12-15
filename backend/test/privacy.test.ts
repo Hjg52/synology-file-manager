@@ -122,7 +122,9 @@ describe("privacy", () => {
     const laptop = (await login(h, "alice", "alice-pw")).cookie!;
     const bob = (await login(h, "bob", "bob-pw")).cookie!;
     const rows = h.db.$client.prepare("SELECT ip, user_agent FROM sessions").all() as { ip: unknown; user_agent: unknown }[];
-    expect(rows.every((r) => r.ip === null && r.user_agent === null)).toBe(true);
+    // No IP; the device label (Signed-in devices, TD-034) is only stored encrypted.
+    expect(rows.every((r) => r.ip === null)).toBe(true);
+    expect(JSON.stringify(rows)).not.toMatch(/mozilla|iphone|safari|chrome|lightmyrequest|password|passkey|·/i);
     const out = await h.app.inject({ method: "POST", url: "/api/auth/logout-all", payload: {}, ...authed(laptop, csrf(laptop)) });
     expect(out.statusCode).toBe(200);
     expect(out.json().ended).toBe(2);

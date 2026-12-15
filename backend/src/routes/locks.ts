@@ -136,7 +136,9 @@ export const lockRoutes =
 
     app.post("/:id/lock", async (req) => {
       const { id } = IdParam.parse(req.params);
+      // "Lock now" locks the folder on every device of this account (TD-034).
       s.locks.lock(req.appSession!.id, id);
+      s.locks.lockEverywhere(req.appSession!.username, id);
       return { locked: true };
     });
 
