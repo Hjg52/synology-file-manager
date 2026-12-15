@@ -66,7 +66,7 @@ export function EncryptionDialog({ item, onChanged, onClose }: { item: FileItem;
         {q.isLoading && <p>Loading…</p>}
         {st && <Summary st={st} />}
         {st?.job && (running || st.job.error) && <Progress job={st.job} />}
-        {running && <p>Keep this page open until it finishes. If it stops (for example, you sign out), open this again and press Resume: it carries on where it stopped.</p>}
+        {running && <p>This runs on the NAS: you can close this page or turn the computer off and it carries on. "Sign out everywhere", the panic button or restarting the app stop it; then open this again and press Resume to carry on where it stopped.</p>}
 
         {!running && st && !st.encrypted && (
           <>

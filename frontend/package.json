@@ -1,7 +1,7 @@
 {
   "name": "frontend",
   "private": true,
-  "version": "0.5.1",
+  "version": "0.6.0",
   "type": "module",
   "scripts": {
     "dev": "vite",
@@ -26,6 +26,7 @@
   },
   "dependencies": {
     "@fontsource/ibm-plex-sans": "^5.3.1",
+    "@simplewebauthn/browser": "14.2.0",
     "@tanstack/react-query": "^5.108.7",
     "lucide-react": "^1.91.0",
     "pdfjs-dist": "^6.5.438",

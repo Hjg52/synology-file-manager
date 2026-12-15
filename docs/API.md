@@ -64,3 +64,10 @@ Locked folders appear in listings as `{name: <disguise or real name>, path: "loc
 
 Session-type failures return 401 `SESSION_EXPIRED` or `UNAUTHENTICATED`; permission failures return 403 `FORBIDDEN`.
 | POST | `/api/auth/panic` | cookie + CSRF | Panic button: lock all folders in every session, stop encryption jobs, end every session of the account (DSM too). Answers `Clear-Site-Data: "cache", "cookies", "storage"`. |
+| POST | `/api/auth/passkey/options` | none (rate-limited) | Passkey sign-in challenge (discoverable, no account names) + PRF salt. |
+| POST | `/api/auth/passkey/login` | none (rate-limited) | `{response, prf}`: verifies the passkey, opens its secret, signs in to DSM (password + trusted-device token), starts a session. |
+| GET | `/api/auth/passkeys` | cookie | This account's passkeys (name, added, last used). |
+| POST | `/api/auth/passkeys/start` | cookie + CSRF | `{password, otp?, name}`: DSM checks them and issues a trusted-device token; returns creation options. |
+| POST | `/api/auth/passkeys/finish` | cookie + CSRF | `{response, prf?}`: saves the passkey, or returns options for one more prompt to get PRF. |
+| POST | `/api/auth/passkeys/prf` | cookie + CSRF | `{response, prf}`: the PRF step; refuses passkeys without PRF. |
+| POST | `/api/auth/passkeys/:id/remove` | cookie + CSRF | Removes one of the caller's passkeys. |

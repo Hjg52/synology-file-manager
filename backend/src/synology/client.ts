@@ -100,6 +100,12 @@ export class DsmClient {
   private readonly discoveryTtlMs: number;
   private apiCache: { at: number; map: DsmApiMap } | null = null;
   private inflightDiscovery: Promise<DsmApiMap> | null = null;
+  /**
+   * DSM sessions a background job (folder encryption) is still using. A normal
+   * sign-out or timeout of such a session is put off until the job ends, so
+   * the job can finish after the browser is gone (TD-030).
+   */
+  private readonly held = new Map<string, { count: number; ended: boolean; forced: boolean; session: DsmSession }>();
 
   constructor(opts: DsmClientOptions) {
     this.baseUrl = opts.baseUrl;
@@ -165,7 +171,17 @@ export class DsmClient {
     return { path: entry.path, version };
   }
 
-  async login(input: { account: string; password: string; otpCode?: string }): Promise<DsmSession & { deviceId?: string }> {
+  async login(input: {
+    account: string;
+    password: string;
+    otpCode?: string;
+    /**
+     * DSM "trusted device" token (2-step verification). `request` asks DSM for
+     * one (sent with a valid OTP); `id` + `name` present one so DSM skips the
+     * OTP. DSM issues, checks and can revoke these; the app never decides.
+     */
+    device?: { request?: boolean; id?: string; name?: string };
+  }): Promise<DsmSession & { deviceId?: string }> {
     const { path, version } = await this.resolve("SYNO.API.Auth");
     const params: Params = {
       api: "SYNO.API.Auth",
@@ -177,22 +193,56 @@ export class DsmClient {
       format: "sid",
       otp_code: input.otpCode,
     };
+    if (input.device?.request) params.enable_device_token = "yes";
+    if (input.device?.id) {
+      params.device_id = input.device.id;
+      params.device_name = input.device.name ?? "Files app";
+    }
     // We deliberately do NOT request a SynoToken (enable_syno_token). On the
     // live DS223, every follow-up call failed with 119 while a token was issued
     // and sent in the POST body (suspected: DSM only reads it from the
     // X-SYNO-TOKEN header or query string). SynoToken is
     // DSM's CSRF defence for browser cookie sessions; this server-to-server
     // client uses format=sid and never exposes the sid to a browser.
-    const env = await this.post<{ sid?: string; synotoken?: string; did?: string }>(this.url(path), toForm(params));
+    const env = await this.post<{ sid?: string; synotoken?: string; did?: string; device_id?: string }>(this.url(path), toForm(params));
     if (!env.success || !env.data?.sid) {
       const code = env.error?.code ?? 100;
       throw mapAuthError(code);
     }
-    return { sid: env.data.sid, synoToken: env.data.synotoken, deviceId: env.data.did };
+    // The API guide calls it `did`; DSM 7 has been seen returning `device_id`.
+    return { sid: env.data.sid, synoToken: env.data.synotoken, deviceId: env.data.did ?? env.data.device_id };
   }
 
   /** Best-effort logout; failures are logged, never thrown. */
-  async logout(session: DsmSession): Promise<void> {
+  /** Keep this DSM session signed in until the returned release() runs. */
+  hold(session: DsmSession): () => void {
+    const h = this.held.get(session.sid) ?? { count: 0, ended: false, forced: false, session };
+    h.count++;
+    this.held.set(session.sid, h);
+    let done = false;
+    return () => {
+      if (done) return;
+      done = true;
+      if (--h.count > 0) return;
+      this.held.delete(session.sid);
+      if (h.ended && !h.forced) void this.logout(session);
+    };
+  }
+
+  /**
+   * Ends the DSM session. If a background job still holds it, a normal logout
+   * waits for the job to end; `force` (panic, sign out everywhere) never waits.
+   */
+  async logout(session: DsmSession, opts: { force?: boolean } = {}): Promise<void> {
+    const h = this.held.get(session.sid);
+    if (h) {
+      if (!opts.force) {
+        h.ended = true;
+        this.log.info("DSM sign-out put off until a running encryption job finishes");
+        return;
+      }
+      h.forced = true;
+    }
     try {
       const { path, version } = await this.resolve("SYNO.API.Auth");
       const env = await this.post(this.url(path), toForm({ api: "SYNO.API.Auth", version, method: "logout", session: DSM_SESSION_NAME, ...sessionParams(session) }), sessionHeaders(session));

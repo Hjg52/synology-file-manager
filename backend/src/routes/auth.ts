@@ -1,4 +1,6 @@
-import type { FastifyPluginAsync } from "fastify";
+import type { FastifyPluginAsync, FastifyReply, FastifyRequest } from "fastify";
+import type { DsmSession } from "../synology/client.js";
+import { SessionCrypto } from "../sessions/crypto.js";
 import { z } from "zod";
 import { AppError } from "../errors.js";
 import { clearSessionCookie, setSessionCookie, type Services } from "../app.js";
@@ -13,6 +15,25 @@ const LoginBody = z.object({
     .trim()
     .regex(/^\d{6,8}$/, "Verification code must be 6-8 digits.")
     .optional(),
+});
+
+const SessionCryptoHash = (id: string) => SessionCrypto.hashId(id);
+
+const PasskeyAssertion = z.object({
+  // Shape is checked by the WebAuthn verifier; only size is limited here.
+  response: z.object({ id: z.string().min(1).max(1024), rawId: z.string().max(1024), type: z.literal("public-key"), response: z.record(z.string(), z.unknown()) }).passthrough(),
+  /** PRF output (base64url), from the authenticator via the browser. */
+  prf: z.string().regex(/^[A-Za-z0-9_-]{43,88}$/).optional(),
+});
+
+const PasskeyStart = z.object({
+  password: z.string().min(1, "Password is required.").max(1024),
+  otp: z
+    .string()
+    .trim()
+    .regex(/^\d{6,8}$/, "Verification code must be 6-8 digits.")
+    .optional(),
+  name: z.string().trim().min(1).max(40).default("Passkey"),
 });
 
 export const authRoutes =
@@ -33,15 +54,7 @@ export const authRoutes =
           throw new AppError("TOO_MANY_ATTEMPTS", `Too many failed attempts. Try again in ${Math.ceil(wait / 60000)} minute(s).`);
         }
 
-        // Replace any existing session in this browser.
-        const existing = req.cookies[s.cookieName];
-        if (existing) {
-          const prev = await s.sessions.get(existing);
-          if (prev.status === "ok") {
-            await s.sessions.destroy(existing);
-            void s.dsm.logout(prev.session.dsm);
-          }
-        }
+        await replaceExisting(req);
 
         let dsmSession;
         try {
@@ -56,24 +69,190 @@ export const authRoutes =
         }
         s.throttle.succeed(body.username);
 
-        const session = await s.sessions.create({
-          username: body.username,
-          dsm: { sid: dsmSession.sid, synoToken: dsmSession.synoToken },
-          edgeIdentity: req.edgeIdentity,
-          // IP and browser are deliberately not kept with the session; the
-          // audit log records the sign-in IP for AUDIT_RETENTION_DAYS only.
-        });
-        setSessionCookie(reply, s.cookieName, session.id, s.config.COOKIE_SECURE);
-        s.audit.record({ event: "login", outcome: "success", username: body.username, ip: req.ip });
-        return {
-          authenticated: true,
-          username: session.username,
-          csrfToken: s.crypto.csrfToken(session.id),
-          expiresAt: session.expiresAt,
-          idleTimeoutMs: s.config.SESSION_IDLE_MINUTES * 60_000,
-        };
+        return openSession(req, reply, body.username, dsmSession, undefined);
       },
     );
+
+    // --- Passkeys (TD-031) ------------------------------------------------------
+
+    const passkeysOn = () => {
+      if (!s.passkeys || !s.dsm || !s.sessions || !s.crypto || s.config.configIssues.length > 0) {
+        throw new AppError("NOT_CONFIGURED", "Passkeys need PUBLIC_ORIGIN to be set.");
+      }
+      return s.passkeys;
+    };
+
+    app.post(
+      "/passkey/options",
+      { config: { rateLimit: { max: s.config.LOGIN_RATE_LIMIT_PER_MINUTE, timeWindow: "1 minute" } } },
+      async (_req, reply) => {
+        const pk = passkeysOn();
+        reply.header("cache-control", "no-store");
+        return { options: await pk.loginOptions(), prfSalt: pk.prfSalt };
+      },
+    );
+
+    app.post(
+      "/passkey/login",
+      { config: { rateLimit: { max: s.config.LOGIN_RATE_LIMIT_PER_MINUTE, timeWindow: "1 minute" } } },
+      async (req, reply) => {
+        const pk = passkeysOn();
+        const body = PasskeyAssertion.parse(req.body);
+        let found;
+        try {
+          found = await pk.verifyLogin(body.response as never, body.prf);
+        } catch (err) {
+          s.audit.record({ event: "login", outcome: "failure", ip: req.ip, detail: "passkey not accepted" });
+          throw err;
+        }
+        const { username, secret } = found;
+        const wait = s.throttle.retryAfter(username);
+        if (wait > 0) {
+          reply.header("retry-after", Math.ceil(wait / 1000));
+          s.audit.record({ event: "login", outcome: "failure", username, ip: req.ip, detail: "passkey, throttled" });
+          throw new AppError("TOO_MANY_ATTEMPTS", `Too many failed attempts. Try again in ${Math.ceil(wait / 60000)} minute(s).`);
+        }
+        await replaceExisting(req);
+        let dsmSession;
+        try {
+          dsmSession = await s.dsm!.login({ account: username, password: secret.password, device: secret.deviceId ? { id: secret.deviceId, name: secret.deviceName } : undefined });
+        } catch (err) {
+          if (err instanceof AppError) {
+            s.audit.record({ event: "login", outcome: "failure", username, ip: req.ip, detail: `passkey: ${err.code}${err.dsmCode ? ` (dsm ${err.dsmCode})` : ""}` });
+            if (err.code === "INVALID_CREDENTIALS") {
+              // The NAS password changed: this passkey's copy is stale for good.
+              await pk.drop(found.id);
+              throw new AppError("INVALID_CREDENTIALS", "Your NAS password has changed since this passkey was set up, so it has been removed. Sign in with your password, then set up a passkey again.");
+            }
+            if (err.code === "OTP_REQUIRED") {
+              throw new AppError("OTP_REQUIRED", "The NAS no longer trusts this passkey for 2-step verification (it may have been removed in DSM). Sign in with your password and code, then set up the passkey again.");
+            }
+          }
+          throw err;
+        } finally {
+          secret.password = "";
+        }
+        s.throttle.succeed(username);
+        return openSession(req, reply, username, dsmSession, "passkey");
+      },
+    );
+
+    app.get("/passkeys", { preHandler: requireSession(s) }, async (req, reply) => {
+      reply.header("cache-control", "no-store");
+      if (!s.passkeys) return { available: false, items: [] };
+      return { available: true, items: await s.passkeys.list(req.appSession!.username) };
+    });
+
+    app.post(
+      "/passkeys/start",
+      { preHandler: requireSession(s), config: { rateLimit: { max: s.config.LOGIN_RATE_LIMIT_PER_MINUTE, timeWindow: "1 minute" } } },
+      async (req, reply) => {
+        const pk = passkeysOn();
+        const session = req.appSession!;
+        const body = PasskeyStart.parse(req.body);
+        const wait = s.throttle.retryAfter(session.username);
+        if (wait > 0) {
+          reply.header("retry-after", Math.ceil(wait / 1000));
+          throw new AppError("TOO_MANY_ATTEMPTS", `Too many failed attempts. Try again in ${Math.ceil(wait / 60000)} minute(s).`);
+        }
+        // DSM checks the password (and code) and, for 2-step accounts, issues
+        // a trusted-device token for this passkey. This extra DSM session is
+        // only a check and is closed straight away.
+        const deviceName = `Files app passkey (${body.name})`.slice(0, 60);
+        let check;
+        try {
+          check = await s.dsm!.login({ account: session.username, password: body.password, otpCode: body.otp, device: { request: true } });
+        } catch (err) {
+          if (err instanceof AppError) {
+            if (err.code !== "OTP_REQUIRED") s.throttle.fail(session.username);
+            s.audit.record({ event: "passkey_added", outcome: "failure", username: session.username, ip: req.ip, detail: err.code });
+          }
+          throw err;
+        }
+        void s.dsm!.logout(check);
+        s.throttle.succeed(session.username);
+        const options = await pk.startEnrolment(
+          SessionCryptoHash(session.id),
+          session.username,
+          { password: body.password, deviceId: check.deviceId, deviceName: check.deviceId ? deviceName : undefined },
+          body.name,
+        );
+        reply.header("cache-control", "no-store");
+        return { options, prfSalt: pk.prfSalt };
+      },
+    );
+
+    app.post("/passkeys/finish", { preHandler: requireSession(s) }, async (req, reply) => {
+      const pk = passkeysOn();
+      const session = req.appSession!;
+      const body = PasskeyAssertion.parse(req.body);
+      const key = SessionCryptoHash(session.id);
+      try {
+        const out = await pk.finishRegistration(key, body.response as never, body.prf);
+        if (out.done) s.audit.record({ event: "passkey_added", outcome: "success", username: session.username, ip: req.ip });
+        reply.header("cache-control", "no-store");
+        return out.done ? { done: true } : { done: false, options: out.options, prfSalt: pk.prfSalt };
+      } catch (err) {
+        pk.cancelEnrolment(key);
+        throw err;
+      }
+    });
+
+    app.post("/passkeys/prf", { preHandler: requireSession(s) }, async (req) => {
+      const pk = passkeysOn();
+      const session = req.appSession!;
+      const body = PasskeyAssertion.parse(req.body);
+      const key = SessionCryptoHash(session.id);
+      try {
+        await pk.finishPrf(key, body.response as never, body.prf);
+      } catch (err) {
+        pk.cancelEnrolment(key);
+        throw err;
+      }
+      s.audit.record({ event: "passkey_added", outcome: "success", username: session.username, ip: req.ip });
+      return { done: true };
+    });
+
+    app.post("/passkeys/:id/remove", { preHandler: requireSession(s) }, async (req) => {
+      const pk = passkeysOn();
+      const session = req.appSession!;
+      const { id } = z.object({ id: z.string().min(1).max(1024) }).parse(req.params);
+      if (!(await pk.remove(session.username, id))) throw new AppError("NOT_FOUND", "Passkey not found.");
+      s.audit.record({ event: "passkey_removed", outcome: "success", username: session.username, ip: req.ip });
+      return { removed: true };
+    });
+
+    // --- shared helpers -----------------------------------------------------------
+
+    // Replace any existing session in this browser.
+    async function replaceExisting(req: FastifyRequest): Promise<void> {
+      const existing = req.cookies[s.cookieName];
+      if (!existing) return;
+      const prev = await s.sessions!.get(existing);
+      if (prev.status === "ok") {
+        await s.sessions!.destroy(existing);
+        void s.dsm!.logout(prev.session.dsm);
+      }
+    }
+
+    async function openSession(req: FastifyRequest, reply: FastifyReply, username: string, dsmSession: DsmSession, how: string | undefined) {
+      const session = await s.sessions!.create({
+        username,
+        dsm: { sid: dsmSession.sid, synoToken: dsmSession.synoToken },
+        edgeIdentity: req.edgeIdentity,
+        // IP and browser are deliberately not kept with the session; the
+        // audit log records the sign-in IP for AUDIT_RETENTION_DAYS only.
+      });
+      setSessionCookie(reply, s.cookieName, session.id, s.config.COOKIE_SECURE);
+      s.audit.record({ event: "login", outcome: "success", username, ip: req.ip, ...(how ? { detail: how } : {}) });
+      return {
+        authenticated: true,
+        username: session.username,
+        csrfToken: s.crypto!.csrfToken(session.id),
+        expiresAt: session.expiresAt,
+        idleTimeoutMs: s.config.SESSION_IDLE_MINUTES * 60_000,
+      };
+    }
 
     app.post("/logout", { preHandler: requireSession(s) }, async (req, reply) => {
       const session = req.appSession!;
@@ -90,12 +269,15 @@ export const authRoutes =
     // Ends every session of this account (other browsers and devices too).
     app.post("/logout-all", { preHandler: requireSession(s) }, async (req, reply) => {
       const session = req.appSession!;
+      // Also stops this account's encryption jobs (they would otherwise keep going after sign-out).
+      const locks = await s.locks.forUser(session.username).catch(() => []);
+      s.vaults?.stop(locks.map((l) => l.vaultId));
       const ended = await s.sessions!.destroyAllFor(session.username);
       s.tasks.dropOwner(session.id);
       s.locks.lockAll(session.id);
       await s.uploads?.dropOwner(session.id);
       // Other sessions' staged uploads and task tracking are swept on schedule.
-      for (const dsm of ended) if (dsm) void s.dsm!.logout(dsm);
+      for (const dsm of ended) if (dsm) void s.dsm!.logout(dsm, { force: true });
       clearSessionCookie(reply, s.cookieName, s.config.COOKIE_SECURE);
       s.audit.record({ event: "logout", outcome: "success", username: session.username, ip: req.ip, detail: `all sessions (${ended.length})` });
       return { authenticated: false, ended: ended.length };
@@ -113,7 +295,7 @@ export const authRoutes =
       const ended = await s.sessions!.destroyAllFor(session.username);
       s.tasks.dropOwner(session.id);
       await s.uploads?.dropOwner(session.id);
-      for (const dsm of ended) if (dsm) void s.dsm!.logout(dsm);
+      for (const dsm of ended) if (dsm) void s.dsm!.logout(dsm, { force: true });
       clearSessionCookie(reply, s.cookieName, s.config.COOKIE_SECURE);
       reply.header("clear-site-data", '"cache", "cookies", "storage"');
       s.audit.record({ event: "logout", outcome: "success", username: session.username, ip: req.ip, detail: `panic (${ended.length})` });
@@ -121,17 +303,17 @@ export const authRoutes =
     });
 
     app.get("/session", async (req, reply) => {
-      if (!s.sessions || !s.crypto) return { authenticated: false };
+      if (!s.sessions || !s.crypto) return { authenticated: false, passkeys: false };
       const lookup = await s.sessions.get(req.cookies[s.cookieName]);
       if (lookup.status !== "ok") {
         if (lookup.status === "expired") {
           if (lookup.dsm && s.dsm) void s.dsm.logout(lookup.dsm);
           clearSessionCookie(reply, s.cookieName, s.config.COOKIE_SECURE);
         }
-        return { authenticated: false, expired: lookup.status === "expired" };
+        return { authenticated: false, expired: lookup.status === "expired", passkeys: Boolean(s.passkeys) };
       }
       const session = lookup.session;
-      if (session.edgeIdentity && req.edgeIdentity !== session.edgeIdentity) return { authenticated: false };
+      if (session.edgeIdentity && req.edgeIdentity !== session.edgeIdentity) return { authenticated: false, passkeys: Boolean(s.passkeys) };
       reply.header("cache-control", "no-store");
       return {
         authenticated: true,
@@ -139,6 +321,7 @@ export const authRoutes =
         csrfToken: s.crypto.csrfToken(session.id),
         expiresAt: session.expiresAt,
         idleTimeoutMs: s.config.SESSION_IDLE_MINUTES * 60_000,
+        passkeys: Boolean(s.passkeys),
       };
     });
   };

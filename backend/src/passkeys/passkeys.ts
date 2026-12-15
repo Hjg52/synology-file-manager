@@ -1,0 +1,301 @@
+import { createCipheriv, createDecipheriv, createHash, hkdfSync, randomBytes } from "node:crypto";
+import { and, eq } from "drizzle-orm";
+import {
+  generateAuthenticationOptions,
+  generateRegistrationOptions,
+  verifyAuthenticationResponse,
+  verifyRegistrationResponse,
+  type AuthenticationResponseJSON,
+  type PublicKeyCredentialCreationOptionsJSON,
+  type PublicKeyCredentialRequestOptionsJSON,
+  type RegistrationResponseJSON,
+  type WebAuthnCredential,
+} from "@simplewebauthn/server";
+import type { Db } from "../db/client.js";
+import { passkeys } from "../db/schema.js";
+import { AppError } from "../errors.js";
+
+/**
+ * Passkey sign-in (TD-031).
+ *
+ * DSM has no API that accepts a passkey, so the app signs in to DSM for the
+ * user with their own DSM password and a DSM "trusted device" token (which
+ * lets DSM skip the 2-step code). Both are kept in `secretEnc`, encrypted with
+ * a key derived from the passkey's PRF output and SESSION_SECRET. The PRF
+ * output never leaves the user's device except inside a sign-in request, and
+ * is never stored, so a copy of the database (even with the .env) can't be
+ * opened without the passkey itself. Passkeys without PRF are refused.
+ */
+
+const CHALLENGE_TTL_MS = 2 * 60_000;
+const ENROL_TTL_MS = 5 * 60_000;
+const MAX_PENDING = 200;
+const MAX_PER_USER = 10;
+
+export interface PasskeySecret {
+  password: string;
+  deviceId?: string;
+  deviceName?: string;
+}
+
+interface Enrolment {
+  username: string;
+  secret: PasskeySecret;
+  name: string;
+  challenge: string;
+  expires: number;
+  /** Set after create(): the new credential, waiting for its PRF output. */
+  cred?: WebAuthnCredential;
+}
+
+export interface PasskeyInfo {
+  id: string;
+  name: string;
+  createdAt: number;
+  lastUsedAt: number | null;
+}
+
+const b64u = (b: Uint8Array) => Buffer.from(b).toString("base64url");
+
+export class Passkeys {
+  readonly rpID: string;
+  readonly origin: string;
+  /** Fixed PRF input; the output differs per passkey anyway. */
+  readonly prfSalt = b64u(createHash("sha256").update("synology-file-manager passkey prf v1").digest());
+  private readonly serverKey: Buffer;
+  private readonly loginChallenges = new Map<string, number>();
+  private readonly enrolments = new Map<string, Enrolment>();
+
+  constructor(
+    private readonly db: Db,
+    secret: string,
+    publicOrigin: string,
+    private readonly now: () => number = Date.now,
+  ) {
+    this.origin = publicOrigin;
+    this.rpID = new URL(publicOrigin).hostname;
+    this.serverKey = Buffer.from(hkdfSync("sha256", Buffer.from(secret, "utf8"), Buffer.from("synology-file-manager/v1"), Buffer.from("passkey-secret"), 32));
+  }
+
+  // --- storage ---------------------------------------------------------------
+
+  async list(username: string): Promise<PasskeyInfo[]> {
+    const rows = await this.db.select().from(passkeys).where(eq(passkeys.username, username));
+    return rows.map((r) => ({ id: r.id, name: r.name, createdAt: r.createdAt, lastUsedAt: r.lastUsedAt ?? null })).sort((a, b) => a.createdAt - b.createdAt);
+  }
+
+  async remove(username: string, id: string): Promise<boolean> {
+    const before = await this.db.select({ id: passkeys.id }).from(passkeys).where(and(eq(passkeys.id, id), eq(passkeys.username, username)));
+    if (!before.length) return false;
+    await this.db.delete(passkeys).where(and(eq(passkeys.id, id), eq(passkeys.username, username)));
+    return true;
+  }
+
+  /** Removes a passkey by id whatever its account (its secret went stale). */
+  async drop(id: string): Promise<void> {
+    await this.db.delete(passkeys).where(eq(passkeys.id, id));
+  }
+
+  // --- enrolment ---------------------------------------------------------------
+
+  /**
+   * Step 1, after DSM accepted the password (and code): returns creation
+   * options. The password is held in memory for at most 5 minutes.
+   */
+  async startEnrolment(sessionKey: string, username: string, secret: PasskeySecret, name: string): Promise<PublicKeyCredentialCreationOptionsJSON> {
+    this.gc();
+    const existing = await this.db.select({ id: passkeys.id, transports: passkeys.transports }).from(passkeys).where(eq(passkeys.username, username));
+    if (existing.length >= MAX_PER_USER) throw new AppError("CONFLICT", `You already have ${MAX_PER_USER} passkeys. Remove one first.`);
+    const options = await generateRegistrationOptions({
+      rpName: "Files",
+      rpID: this.rpID,
+      userName: username,
+      userID: randomBytes(16),
+      attestationType: "none",
+      excludeCredentials: existing.map((e) => ({ id: e.id, transports: e.transports ? (JSON.parse(e.transports) as string[]) : undefined })),
+      authenticatorSelection: { residentKey: "required", userVerification: "required" },
+      timeout: 120_000,
+    });
+    this.enrolments.set(sessionKey, { username, secret, name, challenge: options.challenge, expires: this.now() + ENROL_TTL_MS });
+    return options;
+  }
+
+  /**
+   * Step 2: the new passkey. If the browser already returned the PRF output
+   * the passkey is saved; otherwise one more Face ID / PIN prompt is needed
+   * to get it, and the returned options are for that.
+   */
+  async finishRegistration(sessionKey: string, response: RegistrationResponseJSON, prf: string | undefined): Promise<{ done: true } | { done: false; options: PublicKeyCredentialRequestOptionsJSON }> {
+    const e = this.enrolment(sessionKey);
+    const v = await verifyRegistrationResponse({
+      response,
+      expectedChallenge: e.challenge,
+      expectedOrigin: this.origin,
+      expectedRPID: this.rpID,
+      requireUserVerification: true,
+    }).catch(() => ({ verified: false as const }));
+    if (!v.verified) throw new AppError("INVALID_REQUEST", "The passkey couldn't be verified. Try again.");
+    e.cred = v.registrationInfo.credential;
+    if (prf) {
+      await this.save(sessionKey, e, prf);
+      return { done: true };
+    }
+    const options = await generateAuthenticationOptions({
+      rpID: this.rpID,
+      allowCredentials: [{ id: e.cred.id, transports: e.cred.transports }],
+      userVerification: "required",
+      timeout: 120_000,
+    });
+    e.challenge = options.challenge;
+    return { done: false, options };
+  }
+
+  /** Step 3 (only when step 2 had no PRF output). */
+  async finishPrf(sessionKey: string, response: AuthenticationResponseJSON, prf: string | undefined): Promise<void> {
+    const e = this.enrolment(sessionKey);
+    if (!e.cred || response.id !== e.cred.id) throw new AppError("INVALID_REQUEST", "Use the passkey you just created.");
+    const v = await verifyAuthenticationResponse({
+      response,
+      expectedChallenge: e.challenge,
+      expectedOrigin: this.origin,
+      expectedRPID: this.rpID,
+      credential: e.cred,
+      requireUserVerification: true,
+    }).catch(() => ({ verified: false }));
+    if (!v.verified) throw new AppError("INVALID_REQUEST", "The passkey couldn't be verified. Try again.");
+    if (!prf) {
+      this.enrolments.delete(sessionKey);
+      throw new AppError(
+        "INVALID_REQUEST",
+        "This passkey can't be used here: it doesn't support the PRF feature this app needs to keep your NAS password encrypted. Use an iPhone/iPad/Mac passkey (iOS/macOS 18 or later), Google Password Manager, or a recent security key. Remove the passkey you just made from your password manager.",
+      );
+    }
+    await this.save(sessionKey, e, prf);
+  }
+
+  cancelEnrolment(sessionKey: string): void {
+    this.enrolments.delete(sessionKey);
+  }
+
+  private enrolment(sessionKey: string): Enrolment {
+    this.gc();
+    const e = this.enrolments.get(sessionKey);
+    if (!e) throw new AppError("INVALID_REQUEST", "Passkey setup timed out. Start again.");
+    return e;
+  }
+
+  private async save(sessionKey: string, e: Enrolment, prf: string): Promise<void> {
+    this.enrolments.delete(sessionKey);
+    const cred = e.cred!;
+    const key = this.key(prf, cred.id);
+    const t = this.now();
+    try {
+      await this.db.insert(passkeys).values({
+        id: cred.id,
+        username: e.username,
+        name: e.name,
+        publicKey: b64u(cred.publicKey),
+        counter: cred.counter,
+        transports: cred.transports ? JSON.stringify(cred.transports) : null,
+        secretEnc: seal(key, JSON.stringify(e.secret), aad(e.username, cred.id)),
+        createdAt: t,
+        lastUsedAt: null,
+      });
+    } finally {
+      key.fill(0);
+    }
+  }
+
+  // --- sign-in -------------------------------------------------------------------
+
+  async loginOptions(): Promise<PublicKeyCredentialRequestOptionsJSON> {
+    this.gc();
+    if (this.loginChallenges.size >= MAX_PENDING) throw new AppError("TOO_MANY_ATTEMPTS", "Too many sign-in attempts. Try again in a minute.");
+    // Discoverable: no account name is asked for or revealed.
+    const options = await generateAuthenticationOptions({ rpID: this.rpID, userVerification: "required", timeout: 120_000 });
+    this.loginChallenges.set(options.challenge, this.now() + CHALLENGE_TTL_MS);
+    return options;
+  }
+
+  /** Verifies a sign-in and opens the passkey's secret. */
+  async verifyLogin(response: AuthenticationResponseJSON, prf: string | undefined): Promise<{ id: string; username: string; secret: PasskeySecret }> {
+    const fail = () => new AppError("UNAUTHENTICATED", "That passkey wasn't accepted. Sign in with your password instead.");
+    const [row] = await this.db.select().from(passkeys).where(eq(passkeys.id, response.id));
+    const consume = (c: string) => {
+      const exp = this.loginChallenges.get(c);
+      this.loginChallenges.delete(c);
+      return exp !== undefined && exp > this.now();
+    };
+    if (!row) {
+      // Still use up the challenge so it can't be replayed.
+      try {
+        consume(JSON.parse(Buffer.from(response.response.clientDataJSON, "base64url").toString("utf8")).challenge);
+      } catch {
+        /* ignore */
+      }
+      throw fail();
+    }
+    const v = await verifyAuthenticationResponse({
+      response,
+      expectedChallenge: consume,
+      expectedOrigin: this.origin,
+      expectedRPID: this.rpID,
+      credential: { id: row.id, publicKey: Buffer.from(row.publicKey, "base64url"), counter: row.counter, transports: row.transports ? (JSON.parse(row.transports) as string[]) : undefined },
+      requireUserVerification: true,
+    }).catch(() => ({ verified: false, authenticationInfo: undefined }));
+    if (!v.verified || !v.authenticationInfo) throw fail();
+    if (!prf) throw new AppError("INVALID_REQUEST", "This browser didn't unlock the passkey's key (PRF). Sign in with your password instead.");
+    const key = this.key(prf, row.id);
+    let secret: PasskeySecret;
+    try {
+      const plain = open(key, row.secretEnc, aad(row.username, row.id));
+      if (plain === null) throw fail();
+      secret = JSON.parse(plain) as PasskeySecret;
+    } finally {
+      key.fill(0);
+    }
+    await this.db.update(passkeys).set({ counter: v.authenticationInfo.newCounter, lastUsedAt: this.now() }).where(eq(passkeys.id, row.id));
+    return { id: row.id, username: row.username, secret };
+  }
+
+  // --- helpers ---------------------------------------------------------------------
+
+  private key(prf: string, credId: string): Buffer {
+    const out = Buffer.from(prf, "base64url");
+    if (out.length < 32) throw new AppError("INVALID_REQUEST", "Invalid passkey key.");
+    const ikm = Buffer.concat([out, this.serverKey]);
+    out.fill(0);
+    const k = Buffer.from(hkdfSync("sha256", ikm, Buffer.from(credId, "utf8"), Buffer.from("passkey-secret-v1"), 32));
+    ikm.fill(0);
+    return k;
+  }
+
+  private gc(): void {
+    const t = this.now();
+    for (const [c, exp] of this.loginChallenges) if (exp <= t) this.loginChallenges.delete(c);
+    for (const [k, e] of this.enrolments) if (e.expires <= t) this.enrolments.delete(k);
+  }
+}
+
+const aad = (username: string, id: string) => Buffer.from(`passkey|${username}|${id}`, "utf8");
+
+function seal(key: Buffer, plaintext: string, ad: Buffer): string {
+  const iv = randomBytes(12);
+  const c = createCipheriv("aes-256-gcm", key, iv);
+  c.setAAD(ad);
+  const ct = Buffer.concat([c.update(plaintext, "utf8"), c.final()]);
+  return ["v1", b64u(iv), b64u(ct), b64u(c.getAuthTag())].join(".");
+}
+
+function open(key: Buffer, value: string, ad: Buffer): string | null {
+  const p = value.split(".");
+  if (p.length !== 4 || p[0] !== "v1") return null;
+  try {
+    const d = createDecipheriv("aes-256-gcm", key, Buffer.from(p[1]!, "base64url"));
+    d.setAAD(ad);
+    d.setAuthTag(Buffer.from(p[3]!, "base64url"));
+    return Buffer.concat([d.update(Buffer.from(p[2]!, "base64url")), d.final()]).toString("utf8");
+  } catch {
+    return null;
+  }
+}

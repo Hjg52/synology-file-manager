@@ -55,6 +55,11 @@ export class FakeDsm {
   server!: Server;
   url = "";
   sessions = new Map<string, { user: string; expired: boolean; token?: string }>();
+  /** Trusted-device tokens (2-step verification) -> account. */
+  deviceTokens = new Map<string, string>();
+  logins: { account: string; otp: boolean; device: boolean }[] = [];
+  /** Simulates a DSM password change. */
+  passwords = new Map<string, string>();
   requests: RecordedRequest[] = [];
   /** Override API map for discovery tests. */
   apiOverride: Record<string, unknown> | null = null;
@@ -149,14 +154,25 @@ export class FakeDsm {
 
     if (api === "SYNO.API.Auth" && method === "login") {
       const user = USERS[params.get("account") ?? ""];
-      if (!user || user.password !== params.get("passwd")) return fail(400);
-      if (user.otp) {
+      if (!user || (this.passwords.get(params.get("account")!) ?? user.password) !== params.get("passwd")) return fail(400);
+      const account = params.get("account")!;
+      const presented = params.get("device_id");
+      const trusted = presented ? this.deviceTokens.get(presented) === account : false;
+      if (presented && !params.get("device_name")) return fail(101);
+      if (user.otp && !trusted) {
         const otp = params.get("otp_code");
         if (!otp) return fail(403);
         if (otp !== user.otp) return fail(404);
       }
       const sid = "sid-" + randomBytes(12).toString("hex");
       const data: Record<string, string> = { sid };
+      // Like DSM: a trusted-device token is only issued with a valid OTP.
+      if (user.otp && !trusted && params.get("enable_device_token") === "yes") {
+        const did = "did-" + randomBytes(12).toString("hex");
+        this.deviceTokens.set(did, account);
+        data.device_id = did;
+      }
+      this.logins.push({ account, otp: Boolean(params.get("otp_code")), device: Boolean(presented) });
       if (params.get("enable_syno_token") === "yes") data.synotoken = "tok-" + randomBytes(6).toString("hex");
       this.sessions.set(sid, { user: params.get("account")!, expired: false, token: data.synotoken });
       return json({ success: true, data });

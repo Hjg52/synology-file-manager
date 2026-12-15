@@ -251,6 +251,60 @@ describe("encrypted folders", () => {
     expect(audit.map((a) => a.detail)).toContain("panic (2)");
   });
 
+  const jobOf = async () => {
+    const lock = (await h.services.locks.forUser("alice"))[0]!;
+    return { lock, job: () => h.services.vaults!.job(lock.vaultId) };
+  };
+  const waitStopped = async (job: () => { running: boolean } | null) => {
+    for (let i = 0; i < 1000 && job()?.running; i++) await new Promise((r) => setTimeout(r, 10));
+    expect(job()?.running).toBe(false);
+  };
+  const aliceSids = () => [...h.dsm.sessions].filter(([, v]) => v.user === "alice").map(([k]) => k);
+
+  it("keeps encrypting after the browser signs out, then ends the job's DSM sign-in", async () => {
+    const id = await setup();
+    h.dsm.dropDownloads = 1; // makes the job slow enough to sign out mid-way
+    expect((await call("POST", `/api/files/locks/${id}/encrypt`, { password: PW })).statusCode).toBe(200);
+    const { job } = await jobOf();
+    expect(job()?.running).toBe(true);
+    expect(aliceSids()).toHaveLength(1);
+    expect((await call("POST", "/api/auth/logout")).statusCode).toBe(200);
+    // The browser is signed out at once...
+    expect((await call("POST", "/api/files/list", { path: "/home" })).statusCode).toBe(401);
+    // ...but DSM is kept signed in for the job, which finishes.
+    expect(aliceSids()).toHaveLength(1);
+    await waitStopped(job);
+    expect(job()?.error).toBeUndefined();
+    expect(nasNames("/home/Notes").filter((n) => /^[0-9a-f]{24}\.sfm$/.test(n))).toHaveLength(3);
+    // Then its DSM session is ended too.
+    for (let i = 0; i < 100 && aliceSids().length; i++) await new Promise((r) => setTimeout(r, 10));
+    expect(aliceSids()).toHaveLength(0);
+  }, 20_000);
+
+  it("does not sign DSM out after a job if the browser is still signed in", async () => {
+    const id = await setup();
+    expect((await call("POST", `/api/files/locks/${id}/encrypt`, { password: PW })).statusCode).toBe(200);
+    expect(await waitJob(id)).toMatchObject({ state: "copies" });
+    await new Promise((r) => setTimeout(r, 50));
+    expect(aliceSids()).toHaveLength(1);
+    expect((await list("/home")).status).toBe(200);
+  });
+
+  it("sign out everywhere stops a running job and ends DSM at once", async () => {
+    const id = await setup();
+    h.dsm.dropDownloads = 1;
+    expect((await call("POST", `/api/files/locks/${id}/encrypt`, { password: PW })).statusCode).toBe(200);
+    const { job } = await jobOf();
+    expect((await call("POST", "/api/auth/logout-all")).statusCode).toBe(200);
+    expect(job()).toMatchObject({ stopped: true });
+    for (let i = 0; i < 100 && aliceSids().length; i++) await new Promise((r) => setTimeout(r, 10));
+    expect(aliceSids()).toHaveLength(0);
+    await waitStopped(job);
+    expect(job()?.error).toBeTruthy();
+    // Originals untouched.
+    expect(nasNames("/home/Notes")).toEqual(expect.arrayContaining(["a.md", "photo.jpg", "Tax"]));
+  }, 20_000);
+
   it("retries a file when the NAS drops the download, and never leaves half copies", async () => {
     const id = await setup();
     h.dsm.dropDownloads = 1;

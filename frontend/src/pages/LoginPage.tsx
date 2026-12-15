@@ -1,13 +1,14 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { Link } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
-import { ArrowLeft, KeyRound, ShieldCheck } from "lucide-react";
+import { ArrowLeft, Fingerprint, KeyRound, ShieldCheck } from "lucide-react";
 import { ApiError, endpoints } from "../api/client";
 import { useAuth } from "../lib/auth";
+import { passkeysSupported, signInWithPasskey } from "../lib/passkey";
 import { Button, Field, Input, Logo, Notice } from "../components/ui";
 
 export function LoginPage() {
-  const { signedIn, notice } = useAuth();
+  const { signedIn, notice, passkeys } = useAuth();
   const status = useQuery({ queryKey: ["status"], queryFn: endpoints.status, retry: false, staleTime: 60_000 });
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
@@ -22,6 +23,20 @@ export function LoginPage() {
   }, [step]);
 
   const notReady = status.data && (!status.data.configured || !status.data.dsm.reachable);
+
+  const showPasskey = passkeys && passkeysSupported() && step === "password";
+
+  async function passkey() {
+    setError(undefined);
+    setBusy(true);
+    try {
+      signedIn(await signInWithPasskey());
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }
 
   async function submit(e: FormEvent) {
     e.preventDefault();
@@ -120,6 +135,18 @@ export function LoginPage() {
               >
                 {step === "otp" ? "Verify and sign in" : "Sign in"}
               </Button>
+              {showPasskey && (
+                <>
+                  <div className="flex items-center gap-3 text-xs text-ink-3" aria-hidden>
+                    <span className="h-px flex-1 bg-line" />
+                    or
+                    <span className="h-px flex-1 bg-line" />
+                  </div>
+                  <Button type="button" className="w-full gap-2" disabled={busy || Boolean(notReady)} onClick={passkey}>
+                    <Fingerprint size={16} aria-hidden /> Sign in with a passkey
+                  </Button>
+                </>
+              )}
               {step === "otp" && (
                 <button
                   type="button"
@@ -136,7 +163,7 @@ export function LoginPage() {
             </form>
           </div>
           <p className="mt-5 flex items-center justify-center gap-1.5 text-xs text-ink-3">
-            <KeyRound size={13} aria-hidden /> Your password goes only to your NAS and is never stored.
+            <KeyRound size={13} aria-hidden /> Your password goes only to your NAS. It's kept only if you set up a passkey, and then locked by that passkey.
           </p>
         </div>
       </main>

@@ -5,6 +5,8 @@ import { auditEvents } from "./db/schema.js";
 
 export type AuditEvent =
   | "login"
+  | "passkey_added"
+  | "passkey_removed"
   | "logout"
   | "session_expired"
   | "access_denied"

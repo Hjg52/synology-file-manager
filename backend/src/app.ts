@@ -20,6 +20,7 @@ import { SessionStore, type AppSession } from "./sessions/store.js";
 import { CfAccessVerifier } from "./security/cfAccess.js";
 import { LoginThrottle } from "./security/throttle.js";
 import { authRoutes } from "./routes/auth.js";
+import { Passkeys } from "./passkeys/passkeys.js";
 import { fileRoutes } from "./routes/files.js";
 import { systemRoutes } from "./routes/system.js";
 import { opsRoutes } from "./routes/ops.js";
@@ -64,6 +65,8 @@ export interface Services {
   uploads: UploadManager | null;
   locks: FolderLocks;
   vaults: Vaults | null;
+  /** Passkey sign-in; null unless PUBLIC_ORIGIN and SESSION_SECRET are set (TD-031). */
+  passkeys: Passkeys | null;
 }
 
 export async function buildApp(deps: AppDeps): Promise<{ app: FastifyInstance; services: Services }> {
@@ -127,9 +130,11 @@ export async function buildApp(deps: AppDeps): Promise<{ app: FastifyInstance; s
 
   const locks = new FolderLocks(db, deps.lockKey ?? loadLockKey(config.FOLDER_LOCK_KEY_FILE ?? join(config.DATA_DIR, "folder-locks.key")), deps.now);
 
-  const vaults = files ? new Vaults(files, locks, logger, { pushTimeoutMs: config.UPLOAD_PUSH_TIMEOUT_MINUTES * 60_000, tmpDir: join(config.DATA_DIR, "vault-tmp") }) : null;
+  const vaults = files ? new Vaults(files, locks, logger, { pushTimeoutMs: config.UPLOAD_PUSH_TIMEOUT_MINUTES * 60_000, tmpDir: join(config.DATA_DIR, "vault-tmp"), hold: dsm ? (d) => dsm.hold(d) : undefined }) : null;
 
-  const services: Services = { config, dsm, files, sessions, crypto, audit, throttle, cookieName, db, tasks, uploads, locks, vaults };
+  const passkeys = crypto && config.publicOrigin && config.SESSION_SECRET ? new Passkeys(db, config.SESSION_SECRET, config.publicOrigin, deps.now) : null;
+
+  const services: Services = { config, dsm, files, sessions, crypto, audit, throttle, cookieName, db, tasks, uploads, locks, vaults, passkeys };
 
   app.decorateRequest("edgeIdentity", null);
   app.decorateRequest("appSession", null);
