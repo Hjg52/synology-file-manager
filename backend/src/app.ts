@@ -169,11 +169,14 @@ export async function buildApp(deps: AppDeps): Promise<{ app: FastifyInstance; s
   await app.register(rateLimit, { global: false });
 
   // --- Edge gate: Cloudflare Access (only when configured) -----------------
+  // Home-screen icons are the only exception: iOS fetches the touch icon
+  // without the Access cookie, so behind Access it falls back to a letter
+  // icon. They are generic artwork and reveal nothing (TD-029).
   // Every request except the container's own health check must carry a valid
   // Access token, so nothing (not even the sign-in page) is served to anyone
   // who reaches the container without going through Cloudflare Access.
   app.addHook("onRequest", async (req) => {
-    if (!cf || req.url === "/healthz") return;
+    if (!cf || req.url === "/healthz" || PUBLIC_ICONS.has(req.url)) return;
     const token = (req.headers["cf-access-jwt-assertion"] as string | undefined) ?? req.cookies?.["CF_Authorization"];
     req.edgeIdentity = await cf.verify(token);
     if (config.cfAllowedEmails && !config.cfAllowedEmails.includes(req.edgeIdentity.toLowerCase())) {
@@ -286,6 +289,8 @@ export function setSessionCookie(reply: FastifyReply, name: string, value: strin
   // The server still enforces the idle and absolute limits on its own.
   reply.setCookie(name, value, { httpOnly: true, secure, sameSite: "strict", path: "/" });
 }
+
+const PUBLIC_ICONS = new Set(["/apple-touch-icon.png", "/apple-touch-icon-precomposed.png", "/icon-192.png", "/icon-512.png", "/favicon.svg"]);
 
 export function clearSessionCookie(reply: FastifyReply, name: string, secure: boolean): void {
   reply.clearCookie(name, { httpOnly: true, secure, sameSite: "strict", path: "/" });

@@ -162,6 +162,13 @@ describe("Cloudflare Access gate", () => {
       // Not even the sign-in page or static files without Access.
       expect((await h.app.inject({ method: "GET", url: "/login" })).statusCode).toBe(403);
       expect((await h.app.inject({ method: "GET", url: "/" })).statusCode).toBe(403);
+      // Only the home-screen icons are reachable without Access (iOS fetches them cookie-less).
+      for (const u of ["/apple-touch-icon.png", "/icon-192.png", "/icon-512.png", "/favicon.svg"]) {
+        expect((await h.app.inject({ method: "GET", url: u })).statusCode, u).not.toBe(403);
+      }
+      for (const u of ["/apple-touch-icon.png?x=1", "/manifest.webmanifest", "/icon.svg", "/api/files/shares"]) {
+        expect((await h.app.inject({ method: "GET", url: u })).statusCode, u).toBe(403);
+      }
     } finally {
       await h.close();
     }

@@ -12,6 +12,7 @@ The app already enforces what it can (see `SECURITY.md` and `SECURITY_REVIEW_202
 Zero Trust > Access controls > Applications > your `files.` application > Edit:
 - **Policy:** Action *Allow*, Include *Emails*: only your own address(es). No "Everyone", no email-domain or "any valid email" rule, no bypass or service-auth policies.
 - **Session duration:** 8 hours or less.
+- **One exception, for the home-screen icon (optional):** iPhones fetch the icon without the Access cookie, so behind Access they show a letter instead. Add a *separate* self-hosted application named "Files icons" with these exact paths on the same hostname: `apple-touch-icon.png`, `apple-touch-icon-precomposed.png`, `icon-192.png`, `icon-512.png`, `favicon.svg`. Give it one policy: Action *Bypass*, Include *Everyone*. A more specific path wins over the main application, so only those files skip the login. The app itself also serves only those exact files without an Access token (TD-029). Nothing else may be bypassed.
 - **Login method:** your identity provider with two-factor, or One-time PIN to a two-factor-protected mailbox.
 - **Advanced settings > Cookie settings:** *HttpOnly* on, *Binding cookie* on (a stolen Access cookie then stops working), *SameSite* Lax (Strict can cause redirect loops).
 - Optional extra rule: *Require* Country = the countries you actually use it from.
