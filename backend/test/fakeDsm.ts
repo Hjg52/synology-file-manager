@@ -61,6 +61,8 @@ export class FakeDsm {
   authMaxVersion = 7;
   /** Whether Download honours HTTP Range (undocumented; unknown on real DSM). */
   honourRange = true;
+  /** Cut the next N plain (non-.sfm) downloads short, like a DSM that drops a stalled download. */
+  dropDownloads = 0;
   thumbRequests = 0;
   /** Dev only: real image bytes for screenshots. */
   assetFor?: (path: string) => Buffer | undefined;
@@ -365,6 +367,11 @@ export class FakeDsm {
         "content-disposition": `attachment; filename="${entry.name}"`,
         "x-internal-dsm": "should-not-leak",
       });
+      if (this.dropDownloads > 0 && !p.endsWith(".sfm") && body.length > 1) {
+        this.dropDownloads--;
+        res.write(body.subarray(0, Math.floor(body.length / 2)));
+        return void setTimeout(() => res.destroy(), 5);
+      }
       return res.end(body);
     }
     if (api === "SYNO.FileStation.Thumb" && method === "get") {

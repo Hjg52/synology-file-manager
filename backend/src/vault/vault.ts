@@ -1,4 +1,7 @@
 import { randomBytes } from "node:crypto";
+import { createReadStream, createWriteStream, mkdirSync, readdirSync, rmSync } from "node:fs";
+import { stat, unlink } from "node:fs/promises";
+import { join } from "node:path";
 import { PassThrough, Readable, Transform } from "node:stream";
 import { buffer } from "node:stream/consumers";
 import { pipeline } from "node:stream/promises";
@@ -9,7 +12,7 @@ import { safeErr } from "../synology/client.js";
 import type { FileItem, FileStation } from "../synology/filestation.js";
 import type { FolderLocks, Lock } from "../locks/locks.js";
 import {
-  CHUNK, DecryptStream, EncryptStream, HEADER_LEN, INDEX_SLOTS, VAULT_HEADER, cipherRange, cipherSize, isVaultInternal, newBlobId, openIndex,
+  BLOB_RE, CHUNK, DecryptStream, EncryptStream, HEADER_LEN, INDEX_SLOTS, VAULT_HEADER, cipherRange, cipherSize, isVaultInternal, newBlobId, openIndex,
   sameHash, sealIndex, unwrapKey, wrapKey, type IndexEntry, type VaultHeader, type VaultIndex, type VaultState,
 } from "./format.js";
 
@@ -35,6 +38,9 @@ import {
 
 const SKIP_DIRS = new Set(["#recycle", "@eaDir", "#snapshot", "@tmp"]);
 const SAVE_EVERY_FILES = 25;
+/** Attempts per file before step 1 moves on (and asks for Resume at the end). */
+const FILE_ATTEMPTS = 3;
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const SAVE_EVERY_MS = 15_000;
 const DELETE_BATCH = 100;
 
@@ -75,9 +81,33 @@ export class Vaults {
     private readonly files: FileStation,
     private readonly locks: FolderLocks,
     logger: Logger,
-    private readonly opts: { pushTimeoutMs: number },
+    private readonly opts: { pushTimeoutMs: number; tmpDir?: string },
   ) {
     this.log = logger.child({ module: "vault" });
+    if (opts.tmpDir) {
+      // Only ciphertext is ever written here; leftovers from a crash are useless and removed.
+      mkdirSync(opts.tmpDir, { recursive: true, mode: 0o700 });
+      for (const f of readdirSync(opts.tmpDir)) rmSync(join(opts.tmpDir, f), { force: true });
+    }
+  }
+
+  /**
+   * Writes a stream of ciphertext to a private temp file and returns its path.
+   * Reading from DSM and writing back to DSM are separate requests: piping one
+   * straight into the other stalls the download while DSM digests the upload,
+   * and DSM then drops the download (seen on a DS223 as
+   * UND_ERR_RES_CONTENT_LENGTH_MISMATCH on large videos).
+   */
+  private async spool(src: Readable, expect: number): Promise<string> {
+    const tmp = join(this.opts.tmpDir!, randomBytes(12).toString("hex"));
+    try {
+      await pipeline(src, createWriteStream(tmp, { mode: 0o600 }));
+      if ((await stat(tmp)).size !== expect) throw new AppError("DSM_UNREACHABLE", "The NAS sent a file of the wrong length.");
+      return tmp;
+    } catch (e) {
+      await unlink(tmp).catch(() => undefined);
+      throw e;
+    }
   }
 
   // --- NAS helpers -------------------------------------------------------------
@@ -138,9 +168,10 @@ export class Vaults {
   }
 
   /** Every file and folder under root (relative paths), skipping vault and DSM system files. */
-  private async walk(dsm: DsmSession, root: string): Promise<{ files: (FileItem & { rel: string })[]; dirs: string[] }> {
+  private async walk(dsm: DsmSession, root: string): Promise<{ files: (FileItem & { rel: string })[]; dirs: string[]; blobs: string[] }> {
     const files: (FileItem & { rel: string })[] = [];
     const dirs: string[] = [];
+    const blobs: string[] = [];
     const queue = [""];
     while (queue.length) {
       const rel = queue.shift()!;
@@ -150,12 +181,14 @@ export class Vaults {
           if (SKIP_DIRS.has(it.name)) continue;
           dirs.push(childRel);
           queue.push(childRel);
-        } else if (!(rel === "" && isVaultInternal(it.name))) {
+        } else if (rel === "" && isVaultInternal(it.name)) {
+          if (BLOB_RE.test(it.name)) blobs.push(it.name);
+        } else {
           files.push({ ...it, rel: childRel });
         }
       }
     }
-    return { files, dirs };
+    return { files, dirs, blobs };
   }
 
   // --- Header & index ------------------------------------------------------------
@@ -323,20 +356,39 @@ export class Vaults {
     if (fk.every((b) => b === 0)) throw new AppError("LOCKED", "This folder was locked. Unlock it and try again.");
     const id = newBlobId();
     let enc: EncryptStream | null = null;
-    await this.files.upload(dsm, {
-      dest: lock.path,
-      name: `${id}.sfm`,
-      size: cipherSize(size),
-      overwrite: false,
-      timeoutMs: this.opts.pushTimeoutMs,
-      open: this.lazy(async () => {
+    let tmp: string | null = null;
+    try {
+      if (this.opts.tmpDir) {
+        // Encrypt to a local temp file first (ciphertext only), then upload it.
         const src = await source();
         enc = new EncryptStream(fk, size);
         src.on("error", (e) => enc!.destroy(e));
-        return src.pipe(enc);
-      }),
-    });
-    fk.fill(0);
+        tmp = await this.spool(src.pipe(enc), cipherSize(size));
+      }
+      const spooled = tmp;
+      await this.files.upload(dsm, {
+        dest: lock.path,
+        name: `${id}.sfm`,
+        size: cipherSize(size),
+        overwrite: false,
+        timeoutMs: this.opts.pushTimeoutMs,
+        open: spooled
+          ? () => createReadStream(spooled)
+          : this.lazy(async () => {
+              const src = await source();
+              enc = new EncryptStream(fk, size);
+              src.on("error", (e) => enc!.destroy(e));
+              return src.pipe(enc);
+            }),
+      });
+    } catch (e) {
+      // A half-written copy must not linger in the folder.
+      await this.deleteAndWait(dsm, [`${lock.path}/${id}.sfm`]).catch(() => undefined);
+      throw e;
+    } finally {
+      fk.fill(0);
+      if (tmp) await unlink(tmp).catch(() => undefined);
+    }
     return { id, sha256: (enc as EncryptStream | null)!.sha256() };
   }
 
@@ -467,9 +519,13 @@ export class Vaults {
   }
 
   private async encryptPass(dsm: DsmSession, lock: Lock, fk: Buffer, st: JobStatus): Promise<void> {
-    const { files, dirs } = await this.walk(dsm, lock.path);
+    const { files, dirs, blobs } = await this.walk(dsm, lock.path);
     const idx = await this.loadIndex(dsm, lock, fk);
     const byPath = new Map(idx.entries.map((e) => [e.path, e]));
+    // Copies an interrupted run made but never recorded: nothing points at them.
+    const known = new Set(idx.entries.map((e) => (e.id ? `${e.id}.sfm` : "")));
+    const orphans = blobs.filter((b) => !known.has(b)).map((b) => `${lock.path}/${b}`);
+    if (orphans.length) await this.deleteAndWait(dsm, orphans).catch(() => undefined);
     const todo = files.filter((f) => {
       const e = byPath.get(f.rel);
       return !e || e.dir || !e.original || e.size !== (f.size ?? 0) || e.mtime !== f.modifiedAt;
@@ -497,18 +553,45 @@ export class Vaults {
       }
       lastSave = Date.now();
     };
-    for (const f of todo) {
-      stopCheck(st);
-      const size = f.size ?? 0;
-      const blob = await this.putBlob(dsm, lock, fk, size, async () => (await this.files.download(dsm, f.path)).body);
-      const old = byPath.get(f.rel);
-      if (old?.id) stale.push(`${lock.path}/${old.id}.sfm`);
-      batch.push({ path: f.rel, dir: false, id: blob.id, size, mtime: f.modifiedAt, sha256: blob.sha256, original: true });
-      st.done++;
-      st.bytesDone += size;
-      if (batch.length >= SAVE_EVERY_FILES || Date.now() - lastSave > SAVE_EVERY_MS) await flush();
+    let failed = 0;
+    try {
+      for (const f of todo) {
+        stopCheck(st);
+        const size = f.size ?? 0;
+        let blob: { id: string; sha256: string } | null = null;
+        for (let attempt = 1; !blob; attempt++) {
+          try {
+            blob = await this.putBlob(dsm, lock, fk, size, async () => (await this.files.download(dsm, f.path)).body);
+          } catch (e) {
+            // Locked, stopped or signed out: give up now. A dropped connection: try again.
+            if (e instanceof AppError && (e.code === "LOCKED" || e.code === "UNAUTHENTICATED" || e.code === "SESSION_EXPIRED")) throw e;
+            this.log.warn({ op: "vault_encrypt_file", attempt, err: safeErr(e) }, "encrypting a file failed");
+            if (attempt >= FILE_ATTEMPTS) break;
+            await sleep(2000 * attempt);
+            stopCheck(st);
+          }
+        }
+        if (!blob) {
+          failed++;
+          continue;
+        }
+        const old = byPath.get(f.rel);
+        if (old?.id) stale.push(`${lock.path}/${old.id}.sfm`);
+        batch.push({ path: f.rel, dir: false, id: blob.id, size, mtime: f.modifiedAt, sha256: blob.sha256, original: true });
+        st.done++;
+        st.bytesDone += size;
+        if (batch.length >= SAVE_EVERY_FILES || Date.now() - lastSave > SAVE_EVERY_MS) await flush();
+      }
+    } finally {
+      // Keep whatever was finished, even when stopping early.
+      await flush();
     }
-    await flush();
+    if (failed) {
+      throw new AppError(
+        "DSM_UNREACHABLE",
+        `${failed} file${failed === 1 ? "" : "s"} couldn't be encrypted because the connection to the NAS kept dropping. Your originals are untouched. Press Resume to try ${failed === 1 ? "it" : "them"} again.`,
+      );
+    }
   }
 
   /**
@@ -611,20 +694,27 @@ export class Vaults {
           }
           const p = parentRel(e.path);
           let dec: DecryptStream | null = null;
-          await this.files.upload(dsm, {
-            dest: p ? `${lock.path}/${p}` : lock.path,
-            name: baseRel(e.path),
-            size: e.size ?? 0,
-            mtime: e.mtime ? e.mtime * 1000 : undefined,
-            overwrite: true,
-            timeoutMs: this.opts.pushTimeoutMs,
-            open: this.lazy(async () => {
-              const res = await this.files.download(dsm, `${lock.path}/${e.id}.sfm`);
-              dec = new DecryptStream(key, e.size ?? 0);
-              res.body.on("error", (err) => dec!.destroy(err));
-              return res.body.pipe(dec);
-            }),
-          });
+          // Fetch the encrypted copy to a temp file first (still ciphertext), so the
+          // download never waits on the upload; decrypt while uploading from it.
+          const tmp = this.opts.tmpDir ? await this.spool((await this.files.download(dsm, `${lock.path}/${e.id}.sfm`)).body, cipherSize(e.size ?? 0)) : null;
+          try {
+            await this.files.upload(dsm, {
+              dest: p ? `${lock.path}/${p}` : lock.path,
+              name: baseRel(e.path),
+              size: e.size ?? 0,
+              mtime: e.mtime ? e.mtime * 1000 : undefined,
+              overwrite: true,
+              timeoutMs: this.opts.pushTimeoutMs,
+              open: this.lazy(async () => {
+                const body = tmp ? createReadStream(tmp) : (await this.files.download(dsm, `${lock.path}/${e.id}.sfm`)).body;
+                dec = new DecryptStream(key, e.size ?? 0);
+                body.on("error", (err) => dec!.destroy(err));
+                return body.pipe(dec);
+              }),
+            });
+          } finally {
+            if (tmp) await unlink(tmp).catch(() => undefined);
+          }
           if (e.sha256 && !sameHash((dec as DecryptStream | null)!.sha256(), e.sha256)) throw new AppError("INTERNAL", "A file didn't decrypt to its original content; stopped.");
           st.done++;
           st.bytesDone += e.size ?? 0;

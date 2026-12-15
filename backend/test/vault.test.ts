@@ -42,8 +42,8 @@ describe("encrypted folders", () => {
   };
   const nasNames = (dir: string) => (h.dsm.tree[dir] ?? []).map((e) => e.name);
   const nasDump = () => JSON.stringify(Object.entries(h.dsm.tree).filter(([k]) => k.startsWith("/home/Notes")));
-  const waitJob = async (id: string) => {
-    for (let i = 0; i < 200; i++) {
+  const waitJob = async (id: string, tries = 200) => {
+    for (let i = 0; i < tries; i++) {
       const st = (await call("GET", `/api/files/locks/${id}/status`)).json() as { state: string; job: { running: boolean; error?: string } | null };
       if (!st.job?.running) return st;
       await new Promise((r) => setTimeout(r, 10));
@@ -250,4 +250,32 @@ describe("encrypted folders", () => {
     const audit = h.db.$client.prepare("SELECT detail FROM audit_events WHERE event = 'logout'").all() as { detail: string }[];
     expect(audit.map((a) => a.detail)).toContain("panic (2)");
   });
+
+  it("retries a file when the NAS drops the download, and never leaves half copies", async () => {
+    const id = await setup();
+    h.dsm.dropDownloads = 1;
+    expect((await call("POST", `/api/files/locks/${id}/encrypt`, { password: PW })).statusCode).toBe(200);
+    const st = await waitJob(id, 1000);
+    expect(st.job?.error).toBeUndefined();
+    expect(st.state).toBe("copies");
+    const blobs = nasNames("/home/Notes").filter((n) => /^[0-9a-f]{24}\.sfm$/.test(n));
+    expect(blobs).toHaveLength(3);
+  }, 20_000);
+
+  it("reports files that kept failing, keeps the originals, and resumes cleanly", async () => {
+    const id = await setup();
+    h.dsm.dropDownloads = 99;
+    await call("POST", `/api/files/locks/${id}/encrypt`, { password: PW });
+    const st = await waitJob(id, 5000);
+    expect(st.job?.error).toMatch(/couldn't be encrypted.*originals are untouched.*Resume/);
+    expect(st.state).toBe("encrypting");
+    expect(nasNames("/home/Notes")).toEqual(expect.arrayContaining(["a.md", "photo.jpg", "Tax"]));
+    expect(nasNames("/home/Notes").filter((n) => n.endsWith(".sfm"))).toHaveLength(0);
+    h.dsm.dropDownloads = 0;
+    await call("POST", `/api/files/locks/${id}/encrypt`, { password: PW });
+    expect(await waitJob(id)).toMatchObject({ state: "copies" });
+    await call("POST", `/api/files/locks/${id}/finish`, { password: PW });
+    expect(await waitJob(id)).toMatchObject({ state: "encrypted" });
+    expect((await list("/home/Notes")).body.items.map((i) => i.name).sort()).toEqual(["Tax", "a.md", "photo.jpg"]);
+  }, 60_000);
 });
