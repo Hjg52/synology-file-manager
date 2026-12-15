@@ -52,10 +52,24 @@ describe("media streaming and thumbnails", () => {
     expect(beyond.headers["content-range"]).toBe("bytes */26");
   });
 
-  it("refuses to render scriptable or unknown types inline", async () => {
+  it("never renders scriptable types inline: PDFs and text go out as opaque attachments for the app's own viewer", async () => {
     for (const p of ["/media/evil.svg", "/home/todo.txt", "/docs/report.pdf"]) {
       const res = await get(`/api/files/stream?path=${encodeURIComponent(p)}`, alice);
-      expect(res.statusCode, p).toBe(400);
+      expect(res.statusCode, p).toBe(200);
+      expect(res.headers["content-type"], p).toBe("application/octet-stream");
+      expect(res.headers["content-disposition"], p).toMatch(/^attachment;/);
+      expect(res.headers["content-security-policy"]).toBe("sandbox; default-src 'none'");
+      expect(res.headers["x-content-type-options"]).toBe("nosniff");
+    }
+    const part = await get("/api/files/stream?path=/home/todo.txt", alice, { range: "bytes=0-2" });
+    expect(part.statusCode).toBe(206);
+    expect(part.body).toBe("buy");
+  });
+
+  it("refuses unknown types", async () => {
+    h.dsm.tree["/home"]!.push({ name: "setup.exe", isdir: false, size: 2, content: "MZ" }, { name: "Letter.docx", isdir: false, size: 2, content: "PK" });
+    for (const p of ["/home/setup.exe", "/home/Letter.docx"]) {
+      expect((await get(`/api/files/stream?path=${encodeURIComponent(p)}`, alice)).statusCode, p).toBe(400);
     }
   });
 

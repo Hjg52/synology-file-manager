@@ -141,13 +141,52 @@ export const endpoints = {
   logout: () => api<{ authenticated: false }>("/api/auth/logout", { method: "POST", body: {} }),
   /** Ends every session of this account, on all browsers and devices. */
   logoutAll: () => api<{ authenticated: false; ended: number }>("/api/auth/logout-all", { method: "POST", body: {} }),
+  /** Panic button. keepalive: the request completes even if the page is gone. Never throws. */
+  panic: async (): Promise<void> => {
+    const token = csrfToken ?? "anonymous";
+    const ctl = new AbortController();
+    const timer = setTimeout(() => ctl.abort(), 4000);
+    try {
+      await fetch("/api/auth/panic", {
+        method: "POST",
+        headers: { "x-csrf-token": token, "content-type": "application/json" },
+        credentials: "same-origin",
+        body: "{}",
+        keepalive: true,
+        signal: ctl.signal,
+      });
+    } catch {
+      /* offline or timed out: the page is still wiped */
+    } finally {
+      clearTimeout(timer);
+    }
+  },
   info: () => api<{ username: string; hostname?: string; supportSharing: boolean }>("/api/files/info"),
   shares: () => api<Listing>("/api/files/shares?limit=500"),
   /** POSTed so the folder path stays out of the URL. */
   list: (p: { path: string; offset?: number; limit?: number; sortBy: SortBy; sortDir: SortDir }) =>
     api<Listing>("/api/files/list", { method: "POST", body: { path: p.path, offset: p.offset ?? 0, limit: p.limit ?? 200, sortBy: p.sortBy, sortDir: p.sortDir } }),
+  storageVolumes: () => api<{ volumes: { shares: string[]; free: number; total: number; readonly: boolean }[] }>("/api/files/storage/volumes"),
+  measureStart: (path: string) => api<{ id: string }>("/api/files/storage/measure", { method: "POST", body: { path } }),
+  measureStatus: (id: string) => api<{ finished: boolean; size: number; files: number; dirs: number }>(`/api/files/storage/measure/${encodeURIComponent(id)}`),
+  measureCancel: (id: string) => api<{ ok: true }>(`/api/files/storage/measure/${encodeURIComponent(id)}/cancel`, { method: "POST", body: {} }),
+  bigStart: (path: string, minMb: number) => api<{ id: string | null }>("/api/files/storage/big", { method: "POST", body: { path, minMb } }),
+  bigStatus: (id: string) => api<{ finished: boolean; items: FileItem[] }>(`/api/files/storage/big/${encodeURIComponent(id)}`),
   downloadUrl: (ref: string) => `/api/files/download?${new URLSearchParams({ r: ref })}`,
   streamUrl: (ref: string) => `/api/files/stream?${new URLSearchParams({ r: ref })}`,
+  /** First `max` bytes of a text file, decoded as UTF-8, for the text preview. */
+  readText: async (ref: string, max: number, signal?: AbortSignal): Promise<{ text: string; truncated: boolean }> => {
+    const res = await fetch(`/api/files/stream?${new URLSearchParams({ r: ref })}`, {
+      credentials: "same-origin",
+      headers: { range: `bytes=0-${max - 1}` },
+      signal,
+    });
+    if (res.status === 401) throw new ApiError("UNAUTHENTICATED", "Please sign in.", 401);
+    if (!res.ok) throw new ApiError("INTERNAL", "This file can't be shown.", res.status);
+    const total = Number(res.headers.get("content-range")?.split("/")[1] ?? NaN);
+    const buf = new Uint8Array(await res.arrayBuffer()).subarray(0, max);
+    return { text: new TextDecoder("utf-8").decode(buf), truncated: res.status === 206 && total > max };
+  },
   /** Folders or several items as one zip, built by DSM. */
   archiveUrl: (refs: string[]) => {
     const q = new URLSearchParams();

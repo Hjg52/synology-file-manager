@@ -9,7 +9,7 @@ import { AppError } from "../errors.js";
  * with the owner's own session. In memory only; a restart forgets tasks
  * (DSM keeps running them).
  */
-export type TaskKind = "copy" | "move" | "delete" | "search";
+export type TaskKind = "copy" | "move" | "delete" | "search" | "dirsize" | "bigfiles";
 
 export interface Task {
   id: string;

@@ -43,6 +43,7 @@ export const SUPPORTED_VERSIONS: Record<string, [number, number]> = {
   "SYNO.FileStation.CopyMove": [1, 3],
   "SYNO.FileStation.Delete": [1, 2],
   "SYNO.FileStation.Search": [1, 2],
+  "SYNO.FileStation.DirSize": [1, 2],
   "SYNO.FileStation.Upload": [2, 2], // v2: plain multipart fields, overwrite=true|false (v3 changed the values)
 };
 
@@ -58,6 +59,7 @@ export const DISCOVERED_APIS = [
   "SYNO.FileStation.CopyMove",
   "SYNO.FileStation.Delete",
   "SYNO.FileStation.Search",
+  "SYNO.FileStation.DirSize",
   "SYNO.FileStation.Sharing",
   "SYNO.FileStation.Thumb",
 ];

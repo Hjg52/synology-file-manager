@@ -101,6 +101,25 @@ export const authRoutes =
       return { authenticated: false, ended: ended.length };
     });
 
+    // Panic button: lock every folder in every session of this account, stop
+    // encryption jobs, end all sessions (DSM too) and tell the browser to drop
+    // everything it holds for this site, Cloudflare Access cookie included.
+    app.post("/panic", { preHandler: requireSession(s) }, async (req, reply) => {
+      const session = req.appSession!;
+      s.locks.lockUser(session.username);
+      s.locks.lockAll(session.id);
+      const locks = await s.locks.forUser(session.username).catch(() => []);
+      s.vaults?.stop(locks.map((l) => l.vaultId));
+      const ended = await s.sessions!.destroyAllFor(session.username);
+      s.tasks.dropOwner(session.id);
+      await s.uploads?.dropOwner(session.id);
+      for (const dsm of ended) if (dsm) void s.dsm!.logout(dsm);
+      clearSessionCookie(reply, s.cookieName, s.config.COOKIE_SECURE);
+      reply.header("clear-site-data", '"cache", "cookies", "storage"');
+      s.audit.record({ event: "logout", outcome: "success", username: session.username, ip: req.ip, detail: `panic (${ended.length})` });
+      return { authenticated: false };
+    });
+
     app.get("/session", async (req, reply) => {
       if (!s.sessions || !s.crypto) return { authenticated: false };
       const lookup = await s.sessions.get(req.cookies[s.cookieName]);

@@ -24,6 +24,7 @@ import { fileRoutes } from "./routes/files.js";
 import { systemRoutes } from "./routes/system.js";
 import { opsRoutes } from "./routes/ops.js";
 import { lockRoutes } from "./routes/locks.js";
+import { storageRoutes } from "./routes/storage.js";
 import { TaskRegistry } from "./ops/tasks.js";
 import { UploadManager } from "./ops/uploads.js";
 import { FolderLocks, loadLockKey } from "./locks/locks.js";
@@ -234,6 +235,7 @@ export async function buildApp(deps: AppDeps): Promise<{ app: FastifyInstance; s
   await app.register(fileRoutes(services), { prefix: "/api/files" });
   await app.register(opsRoutes(services), { prefix: "/api/files" });
   await app.register(lockRoutes(services), { prefix: "/api/files/locks" });
+  await app.register(storageRoutes(services), { prefix: "/api/files/storage" });
 
   // --- Static frontend (production) -----------------------------------------
   const staticDir = config.STATIC_DIR ? resolve(config.STATIC_DIR) : null;

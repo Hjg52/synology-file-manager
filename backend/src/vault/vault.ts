@@ -47,7 +47,13 @@ export interface JobStatus {
   bytesTotal: number;
   error?: string;
   finishedAt?: number;
+  /** Set by the panic button: the job stops before its next file. */
+  stopped?: boolean;
 }
+
+const stopCheck = (st: JobStatus) => {
+  if (st.stopped) throw new AppError("LOCKED", "Stopped by the panic button. Unlock the folder and press Resume to carry on.");
+};
 
 interface Loaded {
   idx: VaultIndex;
@@ -403,6 +409,14 @@ export class Vaults {
     return vaultId ? (this.jobs.get(vaultId) ?? null) : null;
   }
 
+  /** Panic button: running jobs of these folders stop before their next file. */
+  stop(vaultIds: (string | null)[]): void {
+    for (const id of vaultIds) {
+      const st = id ? this.jobs.get(id) : undefined;
+      if (st?.running) st.stopped = true;
+    }
+  }
+
   private startJob(lock: Lock, kind: JobStatus["kind"], run: (st: JobStatus) => Promise<void>): JobStatus {
     const prev = this.jobs.get(lock.vaultId!);
     if (prev?.running) throw new AppError("CONFLICT", "This folder is already being converted.");
@@ -484,6 +498,7 @@ export class Vaults {
       lastSave = Date.now();
     };
     for (const f of todo) {
+      stopCheck(st);
       const size = f.size ?? 0;
       const blob = await this.putBlob(dsm, lock, fk, size, async () => (await this.files.download(dsm, f.path)).body);
       const old = byPath.get(f.rel);
@@ -520,6 +535,7 @@ export class Vaults {
         const onNas = new Map(files.map((f) => [f.rel, f]));
         const deletable: string[] = [];
         for (const e of originals) {
+          stopCheck(st);
           if (!(await this.verifyBlob(dsm, lock, key, e))) {
             throw new AppError("INTERNAL", `An encrypted copy didn't verify, so no originals were deleted. Press Resume to encrypt it again.`);
           }
@@ -532,6 +548,7 @@ export class Vaults {
         // it first (Resume) if it was added at the last moment.
         const unconverted = files.filter((f) => !deletable.includes(f.path));
         if (unconverted.length) throw new AppError("CONFLICT", "Files changed while this ran. Press Resume to encrypt them too; nothing was deleted.");
+        stopCheck(st);
         await this.deleteAndWait(dsm, deletable);
         const { dirs } = await this.walk(dsm, lock.path);
         for (const d of dirs.sort((a, b) => b.split("/").length - a.split("/").length)) {
@@ -585,6 +602,7 @@ export class Vaults {
         st.total = todo.length;
         st.bytesTotal = todo.reduce((n, e) => n + (e.size ?? 0), 0);
         for (const e of todo) {
+          stopCheck(st);
           if (present.get(e.path)?.size === e.size) {
             // Already written by an earlier, interrupted run.
             st.done++;

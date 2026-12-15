@@ -218,14 +218,61 @@ export class FileStation {
     return d.taskid;
   }
 
-  async searchList(session: DsmSession, taskId: string, offset: number, limit: number): Promise<Listing & { finished: boolean }> {
+  async searchList(session: DsmSession, taskId: string, offset: number, limit: number, sort: { by: SortField; dir: SortDir } = { by: "name", dir: "asc" }): Promise<Listing & { finished: boolean }> {
     const d = await this.dsm.call<{ finished?: boolean; files?: DsmFile[]; total?: number; offset?: number }>(
       "SYNO.FileStation.Search",
       "list",
-      { taskid: j(taskId), offset, limit, sort_by: j("name"), sort_direction: j("asc"), additional: j(["size", "time", "perm", "type"]) },
+      { taskid: j(taskId), offset, limit, sort_by: j(sort.by), sort_direction: j(sort.dir), additional: j(["size", "time", "perm", "type"]) },
       session,
     );
     return { finished: Boolean(d.finished), items: (d.files ?? []).map(normalise), total: d.total ?? 0, offset: d.offset ?? offset };
+  }
+
+  /** Free/total space of the volume behind each share the user can see. */
+  async shareSpace(session: DsmSession): Promise<{ name: string; path: string; free: number; total: number; readonly: boolean }[]> {
+    const d = await this.dsm.call<{ shares?: (DsmFile & { additional?: { volume_status?: { freespace?: number; totalspace?: number; readonly?: boolean } } })[] }>(
+      "SYNO.FileStation.List",
+      "list_share",
+      { offset: 0, limit: 500, additional: j(["volume_status"]) },
+      session,
+    );
+    return (d.shares ?? []).map((s) => ({
+      name: s.name,
+      path: s.path,
+      free: Number(s.additional?.volume_status?.freespace ?? 0),
+      total: Number(s.additional?.volume_status?.totalspace ?? 0),
+      readonly: Boolean(s.additional?.volume_status?.readonly),
+    }));
+  }
+
+  async dirSizeStart(session: DsmSession, path: string): Promise<string> {
+    const d = await this.dsm.call<{ taskid: string }>("SYNO.FileStation.DirSize", "start", { path: j([path]) }, session);
+    return d.taskid;
+  }
+
+  async dirSizeStatus(session: DsmSession, taskId: string): Promise<{ finished: boolean; size: number; files: number; dirs: number }> {
+    const d = await this.dsm.call<{ finished?: boolean; total_size?: number; num_file?: number; num_dir?: number }>(
+      "SYNO.FileStation.DirSize",
+      "status",
+      { taskid: j(taskId) },
+      session,
+    );
+    return { finished: Boolean(d.finished), size: Number(d.total_size ?? 0), files: Number(d.num_file ?? 0), dirs: Number(d.num_dir ?? 0) };
+  }
+
+  async dirSizeStop(session: DsmSession, taskId: string): Promise<void> {
+    await this.dsm.call("SYNO.FileStation.DirSize", "stop", { taskid: j(taskId) }, session).catch(() => undefined);
+  }
+
+  /** Recursive search for files of at least `minSize` bytes. */
+  async bigFilesStart(session: DsmSession, folder: string, minSize: number): Promise<string> {
+    const d = await this.dsm.call<{ taskid: string }>(
+      "SYNO.FileStation.Search",
+      "start",
+      { folder_path: j([folder]), recursive: "true", filetype: j("file"), size_from: minSize },
+      session,
+    );
+    return d.taskid;
   }
 
   async searchClean(session: DsmSession, taskId: string): Promise<void> {
