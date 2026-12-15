@@ -188,6 +188,32 @@ describe("passkeys", () => {
     expect(h.db.$client.prepare("SELECT count(*) n FROM passkeys").get()).toEqual({ n: 0 });
   });
 
+  it("passkeys without PRF (Bitwarden) work with this browser's own key, in this browser only", async () => {
+    const auth = new SoftAuthenticator(undefined, undefined, false);
+    const browserKey = b64u(randomBytes(32));
+    const s = await signIn("carol", "carol-pw", "123456");
+    const start = await post("/api/auth/passkeys/start", { password: "carol-pw", otp: "123456", name: "Bitwarden" }, s.cookie, s.csrf);
+    const { options } = start.json() as { options: { challenge: string } };
+    const fin = (await post("/api/auth/passkeys/finish", auth.create(options), s.cookie, s.csrf)).json() as { options: { challenge: string; allowCredentials: { id: string }[] } };
+    const got = auth.get(fin.options);
+    const saved = await post("/api/auth/passkeys/prf", { ...got, prf: browserKey, keySource: "device" }, s.cookie, s.csrf);
+    expect(saved.statusCode, saved.body).toBe(200);
+    const list = await h.app.inject({ method: "GET", url: "/api/auth/passkeys", ...authed(s.cookie) });
+    expect(list.json().items[0]).toMatchObject({ name: "Bitwarden", keySource: "device" });
+
+    // Same browser: works, and DSM skips the code.
+    h.dsm.logins = [];
+    expect((await passkeyLogin(auth, { prf: browserKey })).res.statusCode).toBe(200);
+    expect(h.dsm.logins).toEqual([{ account: "carol", otp: false, device: true }]);
+    // A browser without the key (synced passkey on another device, or key wiped).
+    const none = (await passkeyLogin(auth, { prf: undefined })).res;
+    expect(none.statusCode).toBe(400);
+    expect(none.json().error.message).toMatch(/where it was set up/);
+    const other = (await passkeyLogin(auth, { prf: b64u(randomBytes(32)) })).res;
+    expect(other.statusCode).toBe(401);
+    expect(other.json().error.message).toMatch(/where it was set up/);
+  });
+
   it("needs the right PRF output, a fresh challenge and the right site", async () => {
     const auth = new SoftAuthenticator();
     const s = await signIn("alice", "alice-pw");

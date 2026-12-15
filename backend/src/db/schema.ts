@@ -110,6 +110,8 @@ export const passkeys = sqliteTable(
     secretEnc: text("secret_enc").notNull(),
     createdAt: integer("created_at").notNull(),
     lastUsedAt: integer("last_used_at"),
+    /** 'prf' (key from the passkey) or 'device' (key held by one browser), TD-033. */
+    keySource: text("key_source").notNull().default("prf"),
   },
   (t) => [index("passkeys_user_idx").on(t.username)],
 );

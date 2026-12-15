@@ -27,6 +27,8 @@ const PasskeyAssertion = z.object({
   prf: z.string().regex(/^[A-Za-z0-9_-]{43,88}$/).optional(),
   /** What the browser reported about PRF (no secrets), shown if set-up fails. */
   diag: z.string().regex(/^[\w ,:=.()/-]{0,200}$/).optional(),
+  /** "device": `prf` is from this browser's own key, not the passkey (TD-033). */
+  keySource: z.enum(["prf", "device"]).default("prf"),
 });
 
 const PasskeyStart = z.object({
@@ -205,7 +207,7 @@ export const authRoutes =
       const body = PasskeyAssertion.parse(req.body);
       const key = SessionCryptoHash(session.id);
       try {
-        const out = await pk.finishRegistration(key, body.response as never, body.prf);
+        const out = await pk.finishRegistration(key, body.response as never, body.prf, body.keySource);
         if (out.done) s.audit.record({ event: "passkey_added", outcome: "success", username: session.username, ip: req.ip });
         reply.header("cache-control", "no-store");
         return out.done ? { done: true } : { done: false, options: out.options, prfSalt: pk.prfSalt };
@@ -221,7 +223,7 @@ export const authRoutes =
       const body = PasskeyAssertion.parse(req.body);
       const key = SessionCryptoHash(session.id);
       try {
-        await pk.finishPrf(key, body.response as never, body.prf, body.diag);
+        await pk.finishPrf(key, body.response as never, body.prf, body.diag, body.keySource);
       } catch (err) {
         pk.cancelEnrolment(key);
         throw err;

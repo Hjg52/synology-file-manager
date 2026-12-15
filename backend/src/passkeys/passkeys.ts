@@ -53,9 +53,13 @@ interface Enrolment {
   aaguid?: string;
 }
 
+export type KeySource = "prf" | "device";
+
 export interface PasskeyInfo {
   id: string;
   name: string;
+  /** "device": only works in the browser where it was set up (TD-033). */
+  keySource: KeySource;
   createdAt: number;
   lastUsedAt: number | null;
 }
@@ -86,7 +90,7 @@ export class Passkeys {
 
   async list(username: string): Promise<PasskeyInfo[]> {
     const rows = await this.db.select().from(passkeys).where(eq(passkeys.username, username));
-    return rows.map((r) => ({ id: r.id, name: r.name, createdAt: r.createdAt, lastUsedAt: r.lastUsedAt ?? null })).sort((a, b) => a.createdAt - b.createdAt);
+    return rows.map((r) => ({ id: r.id, name: r.name, keySource: r.keySource as KeySource, createdAt: r.createdAt, lastUsedAt: r.lastUsedAt ?? null })).sort((a, b) => a.createdAt - b.createdAt);
   }
 
   async remove(username: string, id: string): Promise<boolean> {
@@ -161,7 +165,7 @@ export class Passkeys {
    * the passkey is saved; otherwise one more Face ID / PIN prompt is needed
    * to get it, and the returned options are for that.
    */
-  async finishRegistration(sessionKey: string, response: RegistrationResponseJSON, prf: string | undefined): Promise<{ done: true } | { done: false; options: PublicKeyCredentialRequestOptionsJSON }> {
+  async finishRegistration(sessionKey: string, response: RegistrationResponseJSON, prf: string | undefined, source: KeySource = "prf"): Promise<{ done: true } | { done: false; options: PublicKeyCredentialRequestOptionsJSON }> {
     const e = this.enrolment(sessionKey);
     const v = await verifyRegistrationResponse({
       response,
@@ -174,7 +178,7 @@ export class Passkeys {
     e.cred = v.registrationInfo.credential;
     e.aaguid = v.registrationInfo.aaguid;
     if (prf) {
-      await this.save(sessionKey, e, prf);
+      await this.save(sessionKey, e, prf, source);
       return { done: true };
     }
     const options = await generateAuthenticationOptions({
@@ -188,7 +192,7 @@ export class Passkeys {
   }
 
   /** Step 3 (only when step 2 had no PRF output). */
-  async finishPrf(sessionKey: string, response: AuthenticationResponseJSON, prf: string | undefined, diag?: string): Promise<void> {
+  async finishPrf(sessionKey: string, response: AuthenticationResponseJSON, prf: string | undefined, diag?: string, source: KeySource = "prf"): Promise<void> {
     const e = this.enrolment(sessionKey);
     if (!e.cred || response.id !== e.cred.id) throw new AppError("INVALID_REQUEST", "Use the passkey you just created.");
     const v = await verifyAuthenticationResponse({
@@ -207,7 +211,7 @@ export class Passkeys {
         `This passkey can't be used here: it doesn't support the PRF feature this app needs to keep your NAS password encrypted. Use an iPhone/iPad/Mac passkey (iOS/macOS 18 or later), Google Password Manager, or a recent security key. Remove the passkey you just made from your password manager. (Details: ${providerName(e.aaguid)}${diag ? `, ${diag}` : ""})`,
       );
     }
-    await this.save(sessionKey, e, prf);
+    await this.save(sessionKey, e, prf, source);
   }
 
   cancelEnrolment(sessionKey: string): void {
@@ -221,7 +225,7 @@ export class Passkeys {
     return e;
   }
 
-  private async save(sessionKey: string, e: Enrolment, prf: string): Promise<void> {
+  private async save(sessionKey: string, e: Enrolment, prf: string, source: KeySource): Promise<void> {
     this.enrolments.delete(sessionKey);
     const cred = e.cred!;
     const key = this.key(prf, cred.id);
@@ -237,6 +241,7 @@ export class Passkeys {
         secretEnc: seal(key, JSON.stringify(e.secret), aad(e.username, cred.id)),
         createdAt: t,
         lastUsedAt: null,
+        keySource: source,
       });
     } finally {
       key.fill(0);
@@ -281,12 +286,27 @@ export class Passkeys {
       requireUserVerification: true,
     }).catch(() => ({ verified: false, authenticationInfo: undefined }));
     if (!v.verified || !v.authenticationInfo) throw fail();
-    if (!prf) throw new AppError("INVALID_REQUEST", "This browser didn't unlock the passkey's key (PRF). Sign in with your password instead.");
+    if (!prf) {
+      throw new AppError(
+        "INVALID_REQUEST",
+        row.keySource === "device"
+          ? "This passkey only works in the browser or home-screen app where it was set up. Sign in with your password here, then add a passkey on this device."
+          : "This browser didn't unlock the passkey's key (PRF). Sign in with your password instead.",
+      );
+    }
     const key = this.key(prf, row.id);
     let secret: PasskeySecret;
     try {
       const plain = open(key, row.secretEnc, aad(row.username, row.id));
-      if (plain === null) throw fail();
+      if (plain === null) {
+        if (row.keySource === "device") {
+          throw new AppError(
+            "UNAUTHENTICATED",
+            "This passkey only works in the browser or home-screen app where it was set up, and that browser's key is gone or different (for example after the panic button or clearing website data). Sign in with your password and set the passkey up again here.",
+          );
+        }
+        throw fail();
+      }
       secret = JSON.parse(plain) as PasskeySecret;
     } finally {
       key.fill(0);

@@ -93,7 +93,7 @@ export function PasskeysDialog({ onClose }: { onClose: () => void }) {
                 <div className="min-w-0 flex-1">
                   <p className="truncate font-medium">{p.name}</p>
                   <p className="text-xs text-ink-3">
-                    Added {when(p.createdAt)} · last used {when(p.lastUsedAt)}
+                    {p.keySource === "device" ? "Only on the device where it was set up · " : ""}Added {when(p.createdAt)} · last used {when(p.lastUsedAt)}
                   </p>
                 </div>
                 <Button size="sm" variant="ghost" aria-label={`Remove ${p.name}`} onClick={() => void remove(p.id)}>
@@ -144,7 +144,8 @@ export function PasskeysDialog({ onClose }: { onClose: () => void }) {
           </form>
         )}
         <p className="text-xs text-ink-3">
-          A passkey only works on a device that has signed in here with your password and code at least once. After the panic button, every device needs your
+          Passkeys from Apple Passwords or Google work on all your devices. Passkeys from Bitwarden and similar apps only work in the browser or home-screen app
+          where you set them up, and need setting up again after the panic button. A passkey only works on a device that has signed in here with your password and code at least once. After the panic button, every device needs your
           password and code once more before its passkey works again. If you change your NAS password, passkeys are removed the next time they're used; set them
           up again.
         </p>

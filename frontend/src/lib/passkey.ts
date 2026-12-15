@@ -1,6 +1,7 @@
 import { browserSupportsWebAuthn, startAuthentication, startRegistration, WebAuthnAbortService } from "@simplewebauthn/browser";
 import type { PublicKeyCredentialCreationOptionsJSON, PublicKeyCredentialRequestOptionsJSON } from "@simplewebauthn/browser";
 import { ApiError, endpoints, type SessionInfo } from "../api/client";
+import { deviceSecret } from "./deviceKey";
 
 /**
  * Passkeys (TD-031). The PRF extension gives a secret that only this passkey
@@ -46,7 +47,11 @@ export async function signInWithPasskey(): Promise<SessionInfo> {
   try {
     const { options, prfSalt } = await endpoints.passkeyOptions();
     const cred = await startAuthentication({ optionsJSON: withPrf(options as PublicKeyCredentialRequestOptionsJSON, prfSalt) });
-    return await endpoints.passkeyLogin(split(cred));
+    const out = split(cred);
+    if (out.prf) return await endpoints.passkeyLogin(out);
+    // No PRF (e.g. Bitwarden): use this browser's own key, if it has one (TD-033).
+    const dev = await deviceSecret(fromB64u(prfSalt), false);
+    return await endpoints.passkeyLogin({ ...out, ...(dev ? { prf: dev, keySource: "device" as const } : {}) });
   } catch (e) {
     throw friendly(e);
   } finally {
@@ -71,7 +76,15 @@ export async function addPasskey(body: { password: string; otp?: string; name: s
       `via=${created.authenticatorAttachment ?? "unknown"}`,
       `app=${standalone ? "home screen" : "browser"}`,
     ].join(", ");
-    await endpoints.passkeyPrf({ ...split(got), diag });
+    const out = split(got);
+    if (out.prf) {
+      await endpoints.passkeyPrf(out);
+      return;
+    }
+    // The passkey's provider has no PRF (e.g. Bitwarden on iOS): fall back to a
+    // key held by this browser, so the passkey works here only (TD-033).
+    const dev = await deviceSecret(fromB64u(fin.prfSalt!), true);
+    await endpoints.passkeyPrf({ ...out, diag, ...(dev ? { prf: dev, keySource: "device" as const } : {}) });
   } catch (e) {
     throw friendly(e);
   }
