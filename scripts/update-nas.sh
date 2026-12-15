@@ -57,7 +57,11 @@ tar -tzf "$tmp/src/bundle/sfm-bundle.tar.gz" ./dist/index.js >/dev/null 2>&1 \
 for d in backend frontend docker docs scripts tests .github bundle; do
   rm -rf "${APP_DIR:?}/$d"
 done
-cp -a "$tmp/src/." "$APP_DIR/"
+# Copy the contents only: copying "src/." would also stamp the temp folder's
+# owner and 0700 mode onto the app folder itself and lock you out of it.
+dir_mode=$(stat -c '%a' "$APP_DIR"); dir_owner=$(stat -c '%u:%g' "$APP_DIR")
+(cd "$tmp/src" && tar -cf - .) | (cd "$APP_DIR" && tar -xf - --no-same-owner --no-overwrite-dir)
+chmod "$dir_mode" "$APP_DIR"; chown "$dir_owner" "$APP_DIR"
 echo "Code updated to $(tar -tzf "$tmp/src.tgz" | head -1 | cut -d/ -f1)."
 
 export SFM_DOCKERFILE=docker/Dockerfile.bundle
