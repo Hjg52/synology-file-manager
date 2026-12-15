@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { flushSync } from "react-dom";
 import { Link, useLocation, useNavigate } from "react-router-dom";
 import { useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
-  ArrowDown, ArrowUp, ChevronRight, Clock, Copy, Download, Eye, FileArchive, FolderInput, FolderLock, FolderOpen, FolderPlus, HardDrive, Info, KeyRound, LayoutGrid, List, Lock, LockOpen, LogOut, Menu, Monitor, Moon,
+  ArrowDown, ArrowUp, ChevronLeft, ChevronRight, Clock, Copy, Download, Eye, FileArchive, FolderInput, FolderLock, FolderOpen, FolderPlus, HardDrive, Info, KeyRound, LayoutGrid, List, Lock, LockOpen, LogOut, Menu, Monitor, Moon,
   MoreHorizontal, Pencil, Play, Plus, RefreshCw, Search, Star, StarOff, Sun, Trash2, Upload, X,
   ShieldCheck, EyeOff, PieChart,
 } from "lucide-react";
@@ -43,6 +44,8 @@ export function BrowserPage() {
   const [view, setView] = useState<View>(() => (localStorage.getItem("view") as View) || "list");
   const [sort, setSort] = useState<{ by: SortBy; dir: SortDir }>({ by: "name", dir: "asc" });
   const [filter, setFilter] = useState("");
+  // Phones: the filter box is hidden behind a search button to leave room for the folder name.
+  const [mobileSearch, setMobileSearch] = useState(false);
   /** Keyboard cursor and range anchor. */
   const [cursor, setCursor] = useState<string | null>(null);
   const [picked, setPicked] = useState<Set<string>>(() => new Set());
@@ -188,6 +191,7 @@ export function BrowserPage() {
       const { searchId } = await endpoints.searchStart(path, q);
       clearSelection();
       setSearch({ query: q, id: searchId, root: path });
+      setMobileSearch(false);
     } catch (e) {
       setDialog({ type: "error", message: (e as ApiError).message });
     }
@@ -198,6 +202,8 @@ export function BrowserPage() {
     setFilter("");
     clearSelection();
   };
+
+  useEffect(() => setMobileSearch(false), [path]);
 
   // Keyboard: arrows move, Enter opens, Backspace goes up, "/" filters, "i" details,
   // Delete deletes, F2 renames, Ctrl/Cmd+A selects all.
@@ -323,7 +329,7 @@ export function BrowserPage() {
       {/* Sidebar */}
       <div className={`fixed inset-0 z-30 bg-black/30 md:hidden ${navOpen ? "" : "hidden"}`} onClick={() => setNavOpen(false)} aria-hidden />
       <aside
-        className={`fixed inset-y-0 left-0 z-40 flex w-64 flex-col border-r border-line bg-surface transition-transform md:static md:translate-x-0 ${
+        className={`fixed inset-y-0 left-0 z-40 flex w-64 flex-col border-r border-line bg-surface pb-[env(safe-area-inset-bottom)] pl-[env(safe-area-inset-left)] pt-[env(safe-area-inset-top)] transition-transform md:static md:p-0 md:translate-x-0 ${
           navOpen ? "translate-x-0" : "-translate-x-full"
         }`}
         aria-label="Navigation"
@@ -399,10 +405,15 @@ export function BrowserPage() {
 
       {/* Main */}
       <div className="flex min-w-0 flex-1 flex-col">
-        <header className="relative z-20 flex h-14 shrink-0 items-center gap-2 border-b border-line bg-surface/80 px-3 backdrop-blur md:px-5">
-          <IconButton label="Open menu" className="md:hidden" onClick={() => setNavOpen(true)}>
+        <header className="relative z-20 flex h-14 shrink-0 items-center gap-1 sm:gap-2 border-b border-line bg-surface/80 px-3 backdrop-blur md:px-5">
+          <IconButton label="Open menu" className="shrink-0 md:hidden" onClick={() => setNavOpen(true)}>
             <Menu size={18} />
           </IconButton>
+          {path !== null && !search && (
+            <IconButton label="Up one level" className="-ml-1 shrink-0 sm:hidden" onClick={() => navigate(path.slice(0, path.lastIndexOf("/")) || null, inLock)}>
+              <ChevronLeft size={18} />
+            </IconButton>
+          )}
           {search ? (
             <div className="flex min-w-0 items-center gap-2 text-[13.5px]">
               <span className="truncate">
@@ -417,32 +428,64 @@ export function BrowserPage() {
               <Breadcrumbs path={lockedErr ? null : path} secret={inLock} />
               {inLock && listing.data?.pages[0]?.encrypted && (
                 <span className="ml-2 inline-flex shrink-0 items-center gap-1 rounded-full bg-accent-soft px-2 py-0.5 text-[11.5px] font-medium text-ink" title="Stored encrypted on the NAS">
-                  <ShieldCheck size={12} /> Encrypted
+                  <ShieldCheck size={12} /> <span className="max-sm:sr-only">Encrypted</span>
                 </span>
               )}
             </>
           )}
-          <div className="ml-auto flex items-center gap-1.5">
+          <div className="ml-auto flex shrink-0 items-center gap-1 sm:gap-1.5">
+            {path !== null && !search && (
+              <IconButton
+                label="Search this folder"
+                className="sm:hidden"
+                onClick={() => {
+                  // Synchronous render so the field can be focused inside the tap (iOS only opens the keyboard then).
+                  flushSync(() => setMobileSearch(true));
+                  filterRef.current?.focus();
+                }}
+              >
+                <Search size={16} />
+              </IconButton>
+            )}
             {path !== null && (
               <form
-                className="relative hidden sm:block"
+                className={
+                  mobileSearch
+                    ? "absolute inset-0 z-30 flex items-center gap-2 bg-surface px-3 sm:static sm:z-auto sm:block sm:bg-transparent sm:px-0"
+                    : "hidden sm:block"
+                }
                 onSubmit={(e) => {
                   e.preventDefault();
                   void runSearch();
                 }}
               >
-                <label>
+                <label className="relative block min-w-0 flex-1">
                   <span className="sr-only">Filter this folder, or press Enter to search inside it</span>
                   <Search size={15} className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-ink-3" aria-hidden />
                   <input
                     ref={filterRef}
                     value={filter}
                     onChange={(e) => setFilter(e.target.value)}
+                    onKeyDown={(e) => e.key === "Escape" && setMobileSearch(false)}
                     placeholder="Filter, or Enter to search"
-                    className="h-8 w-56 rounded-lg border border-line bg-surface-2 pl-8 pr-8 text-[13px] text-ink placeholder:text-ink-3 focus:border-accent focus:bg-surface focus:outline-none lg:w-64"
+                    enterKeyHint="search"
+                    type="search"
+                    className="h-9 w-full rounded-lg border border-line bg-surface-2 pl-8 pr-3 text-[13px] text-ink placeholder:text-ink-3 focus:border-accent focus:bg-surface focus:outline-none sm:h-8 sm:w-56 sm:pr-8 lg:w-64 [&::-webkit-search-cancel-button]:hidden"
                   />
+                  <kbd className="pointer-events-none absolute right-2 top-1/2 hidden -translate-y-1/2 rounded border border-line px-1 text-[11px] text-ink-3 sm:block">/</kbd>
                 </label>
-                <kbd className="pointer-events-none absolute right-2 top-1/2 -translate-y-1/2 rounded border border-line px-1 text-[11px] text-ink-3">/</kbd>
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  type="button"
+                  className="shrink-0 sm:hidden"
+                  onClick={() => {
+                    setFilter("");
+                    setMobileSearch(false);
+                  }}
+                >
+                  Cancel
+                </Button>
               </form>
             )}
             {canWrite && (
@@ -463,7 +506,10 @@ export function BrowserPage() {
                 <input ref={fileInput} type="file" multiple hidden onChange={(e) => (startUpload(e.target.files), (e.target.value = ""))} />
               </div>
             )}
-            <div className="flex rounded-lg border border-line p-0.5" role="group" aria-label="View">
+            <IconButton label={view === "list" ? "Grid view" : "List view"} className="sm:hidden" onClick={() => setView(view === "list" ? "grid" : "list")}>
+              {view === "list" ? <LayoutGrid size={15} /> : <List size={16} />}
+            </IconButton>
+            <div className="hidden rounded-lg border border-line p-0.5 sm:flex" role="group" aria-label="View">
               <IconButton label="List view" active={view === "list"} onClick={() => setView("list")} className="h-7 w-7">
                 <List size={16} />
               </IconButton>
@@ -479,7 +525,8 @@ export function BrowserPage() {
             <IconButton label="Panic: hide everything and sign out (or press Esc three times)" onClick={panic} className="text-danger">
               <EyeOff size={15} />
             </IconButton>
-            <IconButton label="Refresh" onClick={() => (search ? results.refetch() : path === null ? shares.refetch() : listing.refetch())}>
+            {/* Phones: lists refresh on their own when the app comes back to the front, and space is short. */}
+            <IconButton label="Refresh" className="max-sm:hidden" onClick={() => (search ? results.refetch() : path === null ? shares.refetch() : listing.refetch())}>
               <RefreshCw size={15} className={listing.isFetching || shares.isFetching || (search && !results.data?.finished) ? "animate-spin" : ""} />
             </IconButton>
           </div>
@@ -799,16 +846,16 @@ function Breadcrumbs({ path, secret }: { path: string | null; secret: boolean })
   const crumbs = path ? pathCrumbs(path) : [];
   return (
     <nav aria-label="Breadcrumb" className="flex min-w-0 items-center text-[13.5px]">
-      <Link replace={false} to="/browse" className={`shrink-0 rounded-md px-1.5 py-1 ${crumbs.length ? "text-ink-2 hover:bg-surface-2 hover:text-ink" : "font-medium text-ink"}`}>
+      <Link replace={false} to="/browse" className={`shrink-0 rounded-md px-1.5 py-1 ${crumbs.length ? "hidden sm:inline text-ink-2 hover:bg-surface-2 hover:text-ink" : "font-medium text-ink"}`}>
         All folders
       </Link>
       {crumbs.map((c, i) => {
         const last = i === crumbs.length - 1;
-        // On small screens show only the last two levels.
-        const hideSm = i < crumbs.length - 2 ? "hidden sm:flex" : "flex";
+        // On phones show only the current folder (the back button goes up).
+        const hideSm = last ? "flex" : "hidden sm:flex";
         return (
           <span key={c.path} className={`${hideSm} min-w-0 items-center`}>
-            <ChevronRight size={14} className="shrink-0 text-ink-3" aria-hidden />
+            <ChevronRight size={14} className="shrink-0 text-ink-3 max-sm:hidden" aria-hidden />
             {last ? (
               <span aria-current="page" className="truncate rounded-md px-1.5 py-1 font-medium text-ink">
                 {c.name}
@@ -937,7 +984,7 @@ function FileTable({
 function FileGrid({ items, isSelected, onClick, onDoubleClick, onToggle, onMenu, showPath }: ItemHandlers) {
   const any = items.some((i) => isSelected(i.path));
   return (
-    <ul className="grid grid-cols-[repeat(auto-fill,minmax(150px,1fr))] gap-2 p-4 md:p-5" role="listbox" aria-label="Files" aria-multiselectable="true">
+    <ul className="grid grid-cols-[repeat(auto-fill,minmax(130px,1fr))] gap-2 p-3 sm:grid-cols-[repeat(auto-fill,minmax(150px,1fr))] sm:p-4 md:p-5" role="listbox" aria-label="Files" aria-multiselectable="true">
       {items.map((item) => {
         const sel = isSelected(item.path);
         return (
@@ -1099,7 +1146,7 @@ function DetailsPanel({ item, favourite, onFavourite, onClose }: { item: FileIte
     rows.push(["Your access", perms ? `Can ${perms}` : "No access"]);
   }
   return (
-    <aside className="fixed inset-y-0 right-0 z-40 w-80 max-w-full overflow-y-auto border-l border-line bg-surface p-5 shadow-pop lg:static lg:shadow-none" aria-label="Properties">
+    <aside className="fixed inset-y-0 right-0 z-40 w-80 max-w-full overflow-y-auto border-l border-line bg-surface p-5 pb-[calc(1.25rem+env(safe-area-inset-bottom))] pt-[calc(1.25rem+env(safe-area-inset-top))] shadow-pop lg:static lg:p-5 lg:shadow-none" aria-label="Properties">
       <div className="flex items-start justify-between">
         <FileIcon name={item.name} isDir={item.isDir} size="lg" />
         <div className="flex">

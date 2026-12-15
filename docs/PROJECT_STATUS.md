@@ -1,6 +1,6 @@
 # Project status
 
-_Last updated: 2026-12-15 (v0.5.0)_
+_Last updated: 2026-12-15 (v0.5.1)_
 
 ## Where we are
 Live on the DS223 behind Cloudflare Tunnel + Access since 2026-12-14 (sign-in, browsing, downloads, media). v0.2.0 adds the file-manager features below; they pass automated tests against the fake DSM and a browser walkthrough, but **have not yet been exercised on the real NAS**.
@@ -14,6 +14,7 @@ Live on the DS223 behind Cloudflare Tunnel + Access since 2026-12-14 (sign-in, b
 - v0.3.0: password-locked folders with an optional disguise name, unlocked until the page is reloaded (TD-019); one click opens folders and media, Shift/Ctrl/right click selects (TD-020); home screen icon and web app manifest (TD-021).
 - v0.4.0: encrypted folders (TD-022): a locked folder can be converted in two verified steps so its files are stored AES-256-GCM encrypted on the NAS; browse, view, stream, upload, rename, delete and search inside it; decrypt back; standalone recovery script `scripts/decrypt-vault.mjs`. Upload staging is now encrypted at rest.
 - v0.5.0: panic button (TD-023), PDF/text previews and audio playlists (TD-024), storage dashboard (TD-025).
+- v0.5.1: phone layout (TD-027): page can't be zoomed or scrolled sideways, back button + current folder name, search on phones, two-column grid, safe-area insets for the home-screen app. Checked in emulated iPhone SE / iPhone 15 only; not yet on a real phone.
 - `scripts/update-nas.sh` updates the NAS from GitHub keeping `.env`.
 
 ## Not done / known gaps
@@ -21,7 +22,7 @@ Live on the DS223 behind Cloudflare Tunnel + Access since 2026-12-14 (sign-in, b
 - Live check of v0.2.0 write operations on the DS223 (DSM's Upload API and background-task shapes are from the official guide; the upload sends `_sid` in the multipart body and falls back to the query string if DSM rejects that).
 - Encrypted folders: copy/move in or out and zip downloads are refused for now. Not yet tried on the real NAS (try a small test folder first).
 - Folder upload (drag a whole folder), trusted-device 2FA.
-- Filter/search box is hidden on phone-width screens.
+- Photos can't be pinch-zoomed in the viewer (page zoom is off by design, TD-027).
 
 ## Next step
 v0.4.0 is merged and published. Encrypt a small test folder on the real NAS, open its files, run `scripts/decrypt-vault.mjs` against it once, and decrypt it back. Merge the v0.5.0 PR, publish, update, then try the panic button, a PDF, a text file, a folder of songs and the Storage page on the real NAS (DirSize and the Search size filter are from the official API guide, not yet seen on the DS223). Earlier step, if not done yet: merge the v0.2.1 privacy PR, publish the NAS build, update the NAS, work through `docs/HARDENING.md` (sets `.env` keys before the update), clear the site's old browser history once. Then:

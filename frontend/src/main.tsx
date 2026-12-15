@@ -7,6 +7,9 @@ import { AuthProvider } from "./lib/auth";
 import { ActivityProvider } from "./lib/activity";
 import { App } from "./App";
 import "./index.css";
+import { blockPageZoom } from "./lib/mobile";
+
+blockPageZoom();
 
 const queryClient = new QueryClient({
   defaultOptions: {
