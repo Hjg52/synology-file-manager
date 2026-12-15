@@ -3,7 +3,8 @@ import type { DsmSession } from "../synology/client.js";
 import { SessionCrypto } from "../sessions/crypto.js";
 import { z } from "zod";
 import { AppError } from "../errors.js";
-import { clearSessionCookie, setSessionCookie, type Services } from "../app.js";
+import { clearSessionCookie, deviceCookieName, setDeviceCookie, setSessionCookie, type Services } from "../app.js";
+import { BROWSER_TRUST_DAYS } from "../passkeys/passkeys.js";
 import { requireSession } from "./guard.js";
 
 const LoginBody = z.object({
@@ -69,6 +70,12 @@ export const authRoutes =
         }
         s.throttle.succeed(body.username);
 
+        // DSM accepted the password (and code, if the account has 2-step):
+        // this browser may now use passkeys (TD-032).
+        if (s.passkeys) {
+          const token = await s.passkeys.trustBrowser(body.username, req.cookies[deviceCookieName(s.config.COOKIE_SECURE)]);
+          setDeviceCookie(reply, token, s.config.COOKIE_SECURE, BROWSER_TRUST_DAYS);
+        }
         return openSession(req, reply, body.username, dsmSession, undefined);
       },
     );
@@ -111,6 +118,14 @@ export const authRoutes =
           reply.header("retry-after", Math.ceil(wait / 1000));
           s.audit.record({ event: "login", outcome: "failure", username, ip: req.ip, detail: "passkey, throttled" });
           throw new AppError("TOO_MANY_ATTEMPTS", `Too many failed attempts. Try again in ${Math.ceil(wait / 60000)} minute(s).`);
+        }
+        if (!(await pk.browserTrusted(req.cookies[deviceCookieName(s.config.COOKIE_SECURE)], username))) {
+          secret.password = "";
+          s.audit.record({ event: "login", outcome: "failure", username, ip: req.ip, detail: "passkey: browser needs password sign-in" });
+          throw new AppError(
+            "FORBIDDEN",
+            "Sign in with your password and verification code on this device first. This is needed once per device after the panic button, on a device that hasn't signed in with a password yet, or after 90 days without use.",
+          );
         }
         await replaceExisting(req);
         let dsmSession;
@@ -290,6 +305,8 @@ export const authRoutes =
       const session = req.appSession!;
       s.locks.lockUser(session.username);
       s.locks.lockAll(session.id);
+      // Every device must sign in with password (+ code) again before a passkey works (TD-032).
+      await s.passkeys?.forgetBrowsers(session.username);
       const locks = await s.locks.forUser(session.username).catch(() => []);
       s.vaults?.stop(locks.map((l) => l.vaultId));
       const ended = await s.sessions!.destroyAllFor(session.username);
