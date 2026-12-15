@@ -4,7 +4,7 @@ import { useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-quer
 import {
   ArrowDown, ArrowUp, ChevronRight, Clock, Copy, Download, Eye, FileArchive, FolderInput, FolderLock, FolderOpen, FolderPlus, HardDrive, Info, KeyRound, LayoutGrid, List, Lock, LockOpen, LogOut, Menu, Monitor, Moon,
   MoreHorizontal, Pencil, Play, Plus, RefreshCw, Search, Star, StarOff, Sun, Trash2, Upload, X,
-  ShieldCheck, EyeOff,
+  ShieldCheck, EyeOff, PieChart,
 } from "lucide-react";
 import { ApiError, endpoints, isLocked, type FileItem, type SortBy, type SortDir } from "../api/client";
 import { useAuth } from "../lib/auth";
@@ -12,6 +12,7 @@ import { useTheme, type ThemePref } from "../lib/theme";
 import { forgetSealedPaths, formatBytes, formatDate, formatDateFull, pathCrumbs, pathFromState, stateFor } from "../lib/format";
 import { LockDialog, LockSettingsDialog, UnlockDialog } from "../components/LockDialogs";
 import { EncryptionDialog } from "../components/EncryptionDialog";
+import { StorageDialog } from "../components/StorageDialog";
 import { FileIcon, fileKind } from "../components/FileIcon";
 import { GridThumb, ListThumb } from "../components/Thumb";
 import { Viewer } from "../components/Viewer";
@@ -339,6 +340,9 @@ export function BrowserPage() {
           <Link replace={false} to="/browse" className={navCls(path === null && !search)}>
             <HardDrive size={16} strokeWidth={1.75} aria-hidden /> All folders
           </Link>
+          <button className={`${navCls(false)} w-full`} onClick={() => (setNavOpen(false), setDialog({ type: "storage" }))}>
+            <PieChart size={16} strokeWidth={1.75} aria-hidden /> Storage
+          </button>
           <p className="mb-1 mt-5 px-2.5 text-xs font-medium text-ink-3">Shared folders</p>
           {shares.isLoading && (
             <div className="space-y-2 px-2.5 pt-1">
@@ -670,6 +674,16 @@ export function BrowserPage() {
         />
       )}
       {dialog?.type === "lockSettings" && <LockSettingsDialog item={dialog.item} onDone={afterLockChange} onClose={() => setDialog(null)} />}
+      {dialog?.type === "storage" && (
+        <StorageDialog
+          onClose={() => setDialog(null)}
+          onShowFolder={(p) => {
+            setDialog(null);
+            // Sealed: the folder may be inside an unlocked folder, so it isn't kept after a reload.
+            navigate(p, true);
+          }}
+        />
+      )}
       {dialog?.type === "encryption" && <EncryptionDialog item={dialog.item} onChanged={afterLockChange} onClose={() => setDialog(null)} />}
 
       {viewing && viewable.length > 0 && <Viewer items={viewable} startPath={viewing} onClose={() => setViewing(null)} />}
@@ -687,7 +701,8 @@ type Dialog =
   | { type: "lock"; item: FileItem }
   | { type: "unlock"; item: FileItem }
   | { type: "lockSettings"; item: FileItem }
-  | { type: "encryption"; item: FileItem };
+  | { type: "encryption"; item: FileItem }
+  | { type: "storage" };
 
 const MENU_BTN = "flex w-full items-center gap-2.5 rounded-md px-2.5 py-1.5 text-left text-[13px] text-ink hover:bg-surface-2 disabled:opacity-40";
 const navCls = (active: boolean) =>

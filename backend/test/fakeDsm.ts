@@ -135,6 +135,7 @@ export class FakeDsm {
           "SYNO.FileStation.CopyMove": { path: "entry.cgi", minVersion: 1, maxVersion: 3 },
           "SYNO.FileStation.Delete": fsApi,
           "SYNO.FileStation.Search": fsApi,
+          "SYNO.FileStation.DirSize": fsApi,
           "SYNO.FileStation.Upload": { path: "entry.cgi", minVersion: 1, maxVersion: 3 },
         },
       });
@@ -177,7 +178,9 @@ export class FakeDsm {
       return json({ success: true, data: { hostname: "fake-ds223", is_manager: false, support_sharing: true } });
     }
     if (api === "SYNO.FileStation.List" && method === "list_share") {
-      const shares = user.shares.map((n) => ({ name: n, path: `/${n}`, isdir: true, additional: { perm: { acl: { read: true, write: n !== "media", del: true } } } }));
+      // Two volumes: media lives on its own, smaller one.
+      const vol = (n: string) => (n === "media" ? { freespace: 200e9, totalspace: 1e12, readonly: false } : { freespace: 1.5e12, totalspace: 4e12, readonly: false });
+      const shares = user.shares.map((n) => ({ name: n, path: `/${n}`, isdir: true, additional: { perm: { acl: { read: true, write: n !== "media", del: true } }, volume_status: vol(n) } }));
       return json({ success: true, data: { shares, total: shares.length, offset: 0 } });
     }
     const allowed = (p: string) => user.shares.includes(p.split("/")[1] ?? "");
@@ -277,12 +280,40 @@ export class FakeDsm {
       const folder = J<string[]>("folder_path", [])[0] ?? "";
       if (!allowed(folder)) return fail(407);
       const pattern = J<string>("pattern", "").toLowerCase();
+      const sizeFrom = Number(params.get("size_from") ?? 0);
+      const onlyFiles = J<string>("filetype", "all") === "file";
       const results: unknown[] = [];
       for (const [dir, entries] of Object.entries(this.tree)) {
         if (dir !== folder && !dir.startsWith(folder + "/")) continue;
-        for (const e of entries) if (e.name.toLowerCase().includes(pattern)) results.push({ name: e.name, path: `${dir}/${e.name}`, isdir: e.isdir, additional: { size: e.size ?? 0 } });
+        for (const e of entries) {
+          if (!e.name.toLowerCase().includes(pattern)) continue;
+          if (onlyFiles && e.isdir) continue;
+          if (sizeFrom && (e.isdir || (e.size ?? 0) < sizeFrom)) continue;
+          results.push({ name: e.name, path: `${dir}/${e.name}`, isdir: e.isdir, additional: { size: e.size ?? 0 } });
+        }
       }
       return json({ success: true, data: { taskid: newTask({ results }) } });
+    }
+    if (api === "SYNO.FileStation.DirSize" && method === "start") {
+      const folder = J<string[]>("path", [])[0] ?? "";
+      if (!allowed(folder)) return fail(407);
+      if (!this.tree[folder]) return fail(408);
+      let size = 0, files = 0, dirs = 0;
+      for (const [dir, entries] of Object.entries(this.tree)) {
+        if (dir !== folder && !dir.startsWith(folder + "/")) continue;
+        for (const e of entries) {
+          if (e.isdir) dirs++;
+          else (files++, (size += e.size ?? 0));
+        }
+      }
+      return json({ success: true, data: { taskid: newTask({ results: [{ size, files, dirs }] }) } });
+    }
+    if (api === "SYNO.FileStation.DirSize" && (method === "status" || method === "stop")) {
+      const t = ownTask();
+      if (!t) return fail(599);
+      if (method === "stop") return json({ success: true });
+      const r = (t.results?.[0] ?? { size: 0, files: 0, dirs: 0 }) as { size: number; files: number; dirs: number };
+      return json({ success: true, data: { finished: true, total_size: r.size, num_file: r.files, num_dir: r.dirs } });
     }
     if (api === "SYNO.FileStation.Search" && method === "list") {
       const t = ownTask();

@@ -48,6 +48,12 @@ Mutating requests (`POST`, `PUT`, `DELETE`) must send `X-CSRF-Token` (the value 
 | POST | `/api/files/locks/:id/finish` | cookie + CSRF | `{password}`. Step 2: verify every copy, then delete originals. |
 | POST | `/api/files/locks/:id/discard` | cookie + CSRF | `{password}`. Cancel before step 2: delete the copies. |
 | POST | `/api/files/locks/:id/decrypt` | cookie + CSRF | `{password}`. Write the files back unencrypted, then delete the encrypted ones. |
+| GET | `/api/files/storage/volumes` | cookie | `{volumes: [{shares, free, total, readonly}]}`, shares grouped by volume. |
+| POST | `/api/files/storage/measure` | cookie + CSRF | `{path}` → `{id}`. Starts DSM DirSize for one folder. |
+| GET | `/api/files/storage/measure/:id` | cookie | `{finished, size, files, dirs}`. |
+| POST | `/api/files/storage/measure/:id/cancel` | cookie + CSRF | Stops it. |
+| POST | `/api/files/storage/big` | cookie + CSRF | `{path, minMb}` → `{id}` (null inside an encrypted folder). |
+| GET | `/api/files/storage/big/:id` | cookie | `{finished, items}`: up to 50 biggest files, locked areas left out. |
 
 Locked folders appear in listings as `{name: <disguise or real name>, path: "locked:<id>", ref: "", isDir: true, lock: {id, state: "locked"}}`; anything inside them is left out of listings, search, favourites and recents, and every route that takes a path or ref inside one answers `423 LOCKED`. Unlocked ones carry `lock: {id, state: "unlocked", disguise}`, and listings inside them carry `inLock: true`. Inside an encrypted folder listings also carry `encrypted: true`; the internal `.sfm-*` and `<id>.sfm` files are never listed. Copy/move into or out of an encrypted folder answers 409 and zip downloads 400.
 | GET | `/api/files/recents` | cookie | `{items: [{path, name, isDir: false, modifiedAt?, ref}]}`, newest first, max 12, per user. |

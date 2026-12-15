@@ -166,6 +166,12 @@ export const endpoints = {
   /** POSTed so the folder path stays out of the URL. */
   list: (p: { path: string; offset?: number; limit?: number; sortBy: SortBy; sortDir: SortDir }) =>
     api<Listing>("/api/files/list", { method: "POST", body: { path: p.path, offset: p.offset ?? 0, limit: p.limit ?? 200, sortBy: p.sortBy, sortDir: p.sortDir } }),
+  storageVolumes: () => api<{ volumes: { shares: string[]; free: number; total: number; readonly: boolean }[] }>("/api/files/storage/volumes"),
+  measureStart: (path: string) => api<{ id: string }>("/api/files/storage/measure", { method: "POST", body: { path } }),
+  measureStatus: (id: string) => api<{ finished: boolean; size: number; files: number; dirs: number }>(`/api/files/storage/measure/${encodeURIComponent(id)}`),
+  measureCancel: (id: string) => api<{ ok: true }>(`/api/files/storage/measure/${encodeURIComponent(id)}/cancel`, { method: "POST", body: {} }),
+  bigStart: (path: string, minMb: number) => api<{ id: string | null }>("/api/files/storage/big", { method: "POST", body: { path, minMb } }),
+  bigStatus: (id: string) => api<{ finished: boolean; items: FileItem[] }>(`/api/files/storage/big/${encodeURIComponent(id)}`),
   downloadUrl: (ref: string) => `/api/files/download?${new URLSearchParams({ r: ref })}`,
   streamUrl: (ref: string) => `/api/files/stream?${new URLSearchParams({ r: ref })}`,
   /** First `max` bytes of a text file, decoded as UTF-8, for the text preview. */

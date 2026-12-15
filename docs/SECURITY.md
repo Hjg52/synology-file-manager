@@ -21,6 +21,8 @@
 | Anonymous reconnaissance | Before sign-in, every file route answers the same `401 Please sign in.` (checked before any input validation, so a path's existence or shape isn't revealed). `/api/system/status` tells an anonymous caller only whether the app is configured and DSM is reachable. Session cookie is a browser-session cookie (no `Max-Age`). |
 | Reaching the container without Cloudflare (LAN, tunnel misconfiguration) | With Access configured, every request but `/healthz` needs a valid Access JWT (issuer, audience, RS256), so not even the sign-in page is served. Optional `CF_ACCESS_ALLOWED_EMAILS` allow-list checked by the app. Production refuses sign-in without Access unless `ALLOW_WITHOUT_CF_ACCESS=true`. |
 | Session left open elsewhere | 15-minute idle and 8-hour absolute limits by default; browser-session cookie; "Sign out everywhere" ends all of an account's sessions. |
+| Someone walks up while files are on screen | Panic button (top bar, or Esc three times): blanks the page at once, locks every folder in every session, ends all sessions (DSM too) and clears the site's cache, cookies (Cloudflare Access included) and storage. |
+| Malicious PDFs or text files | Rendered by the app itself: pdf.js on a canvas with annotations, forms, scripting and WebAssembly off; text as plain text in `<pre>`. The stream route sends them as `application/octet-stream` attachments with a sandbox CSP, so they never render on the app's origin. |
 | Secret rotation | Changing `SESSION_SECRET` invalidates all sessions safely (decrypt fails → treated as expired). |
 
 ## Audit log
