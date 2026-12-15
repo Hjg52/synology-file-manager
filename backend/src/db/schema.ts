@@ -55,3 +55,19 @@ export const favourites = sqliteTable(
   },
   (t) => [primaryKey({ columns: [t.username, t.path] })],
 );
+
+/**
+ * Per-user recently opened files (display only, newest 12 kept). Stored here
+ * instead of browser storage so names don't stay on a shared computer.
+ */
+export const recents = sqliteTable(
+  "recents",
+  {
+    username: text("username").notNull(),
+    path: text("path").notNull(),
+    name: text("name").notNull(),
+    modifiedAt: integer("modified_at"),
+    openedAt: integer("opened_at").notNull(),
+  },
+  (t) => [primaryKey({ columns: [t.username, t.path] }), index("recents_user_idx").on(t.username, t.openedAt)],
+);

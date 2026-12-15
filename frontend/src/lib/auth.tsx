@@ -9,9 +9,19 @@ interface AuthState {
   notice?: string;
   signedIn: (s: SessionInfo) => void;
   signOut: () => Promise<void>;
+  signOutEverywhere: () => Promise<void>;
 }
 
 const Ctx = createContext<AuthState | null>(null);
+
+/** Older versions kept recently opened file names in browser storage; remove them. */
+function forgetLegacyBrowserData() {
+  try {
+    for (const k of Object.keys(localStorage)) if (k.startsWith("recent:")) localStorage.removeItem(k);
+  } catch {
+    /* storage unavailable */
+  }
+}
 
 export function AuthProvider({ children }: { children: ReactNode }) {
   const qc = useQueryClient();
@@ -33,11 +43,14 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       setNotice(msg);
       setStatus("anonymous");
       qc.clear();
+      // Forget the folder this tab was showing.
+      window.history.replaceState(null, "");
     },
     [qc],
   );
 
   useEffect(() => {
+    forgetLegacyBrowserData();
     endpoints
       .session()
       .then((s) => (s.authenticated ? signedIn(s) : reset(s.expired ? "Your session expired. Sign in again to continue." : undefined)))
@@ -59,7 +72,15 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     }
   }, [reset]);
 
-  const value = useMemo(() => ({ status, username, notice, signedIn, signOut }), [status, username, notice, signedIn, signOut]);
+  const signOutEverywhere = useCallback(async () => {
+    try {
+      await endpoints.logoutAll();
+    } finally {
+      reset("You've been signed out on all your devices.");
+    }
+  }, [reset]);
+
+  const value = useMemo(() => ({ status, username, notice, signedIn, signOut, signOutEverywhere }), [status, username, notice, signedIn, signOut, signOutEverywhere]);
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>;
 }
 

@@ -169,7 +169,7 @@ export class UploadManager {
       .then(
         () => {
           u.state = "done";
-          this.log.info({ user: u.username, op: "upload", dest: u.dest, size: u.size }, "upload pushed to NAS");
+          this.log.info({ user: u.username, op: "upload", size: u.size }, "upload pushed to NAS");
         },
         (err: unknown) => {
           u.state = "error";

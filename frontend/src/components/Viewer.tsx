@@ -46,8 +46,8 @@ export function Viewer({ items, startPath, onClose }: { items: FileItem[]; start
     const next = items[(index + 1) % count];
     if (!next) return;
     const k = mediaKind(next.name, next.isDir);
-    if (k === "image") new Image().src = endpoints.streamUrl(next.path);
-    if (k === "image-thumb") new Image().src = endpoints.thumbUrl(next.path, "large", next.modifiedAt);
+    if (k === "image") new Image().src = endpoints.streamUrl(next.ref);
+    if (k === "image-thumb") new Image().src = endpoints.thumbUrl(next.ref, "large", next.modifiedAt);
   }, [index, items, count]);
 
   useEffect(() => {
@@ -73,7 +73,7 @@ export function Viewer({ items, startPath, onClose }: { items: FileItem[]; start
     };
   }, [go, onClose]);
 
-  const src = kind === "image-thumb" ? endpoints.thumbUrl(item.path, "large", item.modifiedAt) : endpoints.streamUrl(item.path);
+  const src = kind === "image-thumb" ? endpoints.thumbUrl(item.ref, "large", item.modifiedAt) : endpoints.streamUrl(item.ref);
   const btn = "inline-flex h-9 items-center gap-1.5 rounded-lg px-2.5 text-[13px] text-white/85 hover:bg-white/10 hover:text-white";
   const on = "bg-white/15 text-white";
 
@@ -114,7 +114,7 @@ export function Viewer({ items, startPath, onClose }: { items: FileItem[]; start
             <span className="hidden sm:inline">Slideshow</span>
           </button>
         )}
-        <a className={btn} href={endpoints.downloadUrl(item.path)} title="Download">
+        <a className={btn} href={endpoints.downloadUrl(item.ref)} title="Download">
           <Download size={16} />
           <span className="hidden sm:inline">Download</span>
         </a>
@@ -130,7 +130,7 @@ export function Viewer({ items, startPath, onClose }: { items: FileItem[]; start
             <p className="mt-1 text-sm text-white/60">
               {kind === "video" ? "Browsers play MP4 (H.264) and WebM best. Download it to watch in another app." : "Download it to open it in another app."}
             </p>
-            <a href={endpoints.downloadUrl(item.path)} className="mt-4 inline-flex h-9 items-center gap-2 rounded-lg bg-white/15 px-3.5 text-sm hover:bg-white/25">
+            <a href={endpoints.downloadUrl(item.ref)} className="mt-4 inline-flex h-9 items-center gap-2 rounded-lg bg-white/15 px-3.5 text-sm hover:bg-white/25">
               <Download size={15} /> Download
             </a>
           </div>
@@ -143,7 +143,7 @@ export function Viewer({ items, startPath, onClose }: { items: FileItem[]; start
             playsInline
             loop={loop}
             preload="metadata"
-            poster={endpoints.thumbUrl(item.path, "large", item.modifiedAt)}
+            poster={endpoints.thumbUrl(item.ref, "large", item.modifiedAt)}
             className="max-h-full max-w-full rounded-md bg-black"
             onLoadedData={() => setLoading(false)}
             onError={() => setFailed(true)}

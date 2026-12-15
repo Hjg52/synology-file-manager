@@ -60,10 +60,10 @@ export const authRoutes =
           username: body.username,
           dsm: { sid: dsmSession.sid, synoToken: dsmSession.synoToken },
           edgeIdentity: req.edgeIdentity,
-          userAgent: req.headers["user-agent"],
-          ip: req.ip,
+          // IP and browser are deliberately not kept with the session; the
+          // audit log records the sign-in IP for AUDIT_RETENTION_DAYS only.
         });
-        setSessionCookie(reply, s.cookieName, session.id, s.config.COOKIE_SECURE, s.config.SESSION_ABSOLUTE_HOURS * 3600);
+        setSessionCookie(reply, s.cookieName, session.id, s.config.COOKIE_SECURE);
         s.audit.record({ event: "login", outcome: "success", username: body.username, ip: req.ip });
         return {
           authenticated: true,
@@ -84,6 +84,19 @@ export const authRoutes =
       clearSessionCookie(reply, s.cookieName, s.config.COOKIE_SECURE);
       s.audit.record({ event: "logout", outcome: "success", username: session.username, ip: req.ip });
       return { authenticated: false };
+    });
+
+    // Ends every session of this account (other browsers and devices too).
+    app.post("/logout-all", { preHandler: requireSession(s) }, async (req, reply) => {
+      const session = req.appSession!;
+      const ended = await s.sessions!.destroyAllFor(session.username);
+      s.tasks.dropOwner(session.id);
+      await s.uploads?.dropOwner(session.id);
+      // Other sessions' staged uploads and task tracking are swept on schedule.
+      for (const dsm of ended) if (dsm) void s.dsm!.logout(dsm);
+      clearSessionCookie(reply, s.cookieName, s.config.COOKIE_SECURE);
+      s.audit.record({ event: "logout", outcome: "success", username: session.username, ip: req.ip, detail: `all sessions (${ended.length})` });
+      return { authenticated: false, ended: ended.length };
     });
 
     app.get("/session", async (req, reply) => {

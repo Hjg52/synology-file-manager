@@ -1,4 +1,4 @@
-import { Navigate, Route, Routes, useLocation } from "react-router-dom";
+import { Navigate, Route, Routes } from "react-router-dom";
 import { useAuth } from "./lib/auth";
 import { LoginPage } from "./pages/LoginPage";
 import { SetupPage } from "./pages/SetupPage";
@@ -6,13 +6,14 @@ import { BrowserPage } from "./pages/BrowserPage";
 
 export function App() {
   const { status } = useAuth();
-  const loc = useLocation();
   if (status === "loading") return <Splash />;
   return (
     <Routes>
       <Route path="/setup" element={<SetupPage />} />
-      <Route path="/login" element={status === "authenticated" ? <Navigate to={(loc.state as { from?: string })?.from ?? "/browse"} replace /> : <LoginPage />} />
-      <Route path="/browse/*" element={status === "authenticated" ? <BrowserPage /> : <Navigate to="/login" replace state={{ from: loc.pathname }} />} />
+      <Route path="/login" element={status === "authenticated" ? <Navigate to="/browse" replace /> : <LoginPage />} />
+      <Route path="/browse" element={status === "authenticated" ? <BrowserPage /> : <Navigate to="/login" replace />} />
+      {/* Old links that carried a folder path in the URL: drop the path. */}
+      <Route path="/browse/*" element={<Navigate to="/browse" replace />} />
       <Route path="*" element={<Navigate to={status === "authenticated" ? "/browse" : "/login"} replace />} />
     </Routes>
   );

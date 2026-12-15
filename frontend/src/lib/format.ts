@@ -33,16 +33,12 @@ export function pathCrumbs(path: string): { name: string; path: string }[] {
   return parts.map((name, i) => ({ name, path: "/" + parts.slice(0, i + 1).join("/") }));
 }
 
-/** Browser route <-> DSM path. Each segment is URI-encoded so any file name round-trips. */
-export function routeForPath(path: string): string {
-  return "/browse" + path.split("/").map(encodeURIComponent).join("/");
-}
-export function pathFromRoute(splat: string | undefined): string | null {
-  if (!splat) return null;
-  try {
-    const segs = splat.split("/").filter(Boolean).map(decodeURIComponent);
-    return segs.length ? "/" + segs.join("/") : null;
-  } catch {
-    return null;
-  }
+/**
+ * The current folder is kept in the history entry's state rather than the URL
+ * (privacy: folder names never appear in the address bar or browser history).
+ * Anything malformed is treated as "no folder" (the share list).
+ */
+export function pathFromState(state: unknown): string | null {
+  const p = (state as { path?: unknown } | null)?.path;
+  return typeof p === "string" && p.startsWith("/") && p.length > 1 && p.length <= 4096 ? p : null;
 }

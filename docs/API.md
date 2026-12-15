@@ -1,23 +1,25 @@
 # HTTP API
 
 All responses are JSON unless noted. Errors: `{"error":{"code":"FORBIDDEN","message":"..."}}`.
+**Refs.** Every item the server returns (shares, listings, search results, favourites, recents, created/renamed items) carries `ref`: an opaque AES-GCM token for its path, bound to the current session. GET URLs take `r=<ref>` instead of a path, so file names never appear in URLs. A ref from another session, an old session or a tampered one gets `400 INVALID_REQUEST` without any DSM call.
+
 Mutating requests (`POST`, `PUT`, `DELETE`) must send `X-CSRF-Token` (the value from `/api/auth/session` once signed in; any non-empty value for `/api/auth/login`).
 
 | Method | Path | Auth | Description |
 |---|---|---|---|
 | GET | `/healthz` | none | Liveness. No DSM call. |
-| GET | `/api/system/status` | none (Access if enabled) | Configuration issues, DSM reachability, discovered API versions. |
+| GET | `/api/system/status` | none (Access if enabled) | Anonymous and configured: only `{limited: true, configured, issues: [], dsm: {reachable}}`. Full diagnostics (version, API versions, cookie/Access settings) only while setup is unfinished or to a signed-in user. |
 | GET | `/api/auth/session` | cookie | `{authenticated, username, csrfToken, expiresAt, idleTimeoutMs}` |
 | POST | `/api/auth/login` | none | Body `{username, password, otp?}`. Errors: `INVALID_CREDENTIALS`, `OTP_REQUIRED`, `OTP_INVALID`, `OTP_ENFORCED`, `TOO_MANY_ATTEMPTS`, `IP_BLOCKED`, `PASSWORD_EXPIRED`, `NOT_CONFIGURED`, `DSM_UNREACHABLE`. |
 | POST | `/api/auth/logout` | cookie + CSRF | Ends DSM and app sessions. |
 | GET | `/api/files/info` | cookie | `{username, hostname, supportSharing}` |
 | GET | `/api/files/shares` | cookie | Query: `offset, limit (≤1000), sortBy (name|mtime), sortDir`. → `{items, total, offset}` |
-| GET | `/api/files/list` | cookie | Query: `path` (e.g. `/home/Photos`), `offset, limit, sortBy (name|size|mtime|type), sortDir`. |
-| GET | `/api/files/download` | cookie | Query: `path`. Streams the file as an attachment. Forwards `Range`. |
-| GET | `/api/files/stream` | cookie | Query: `path`. Inline media for the viewer (allow-listed image/video/audio types only; never SVG/HTML). Honours `Range` (passes DSM's 206 through, or slices the stream itself if DSM ignores Range). Sandboxed CSP. |
-| GET | `/api/files/thumb` | cookie | Query: `path`, `size` (`small`/`medium`/`large`), optional `v` (mtime cache-buster). DSM-generated JPEG via `SYNO.FileStation.Thumb`. Max 4 concurrent DSM thumbnail jobs. |
+| POST | `/api/files/list` | cookie + CSRF | Body: `{path, offset?, limit?, sortBy? (name|size|mtime|type), sortDir?}`. POST so folder names stay out of URLs. |
+| GET | `/api/files/download` | cookie | Query: `r` (item ref). Streams the file as an attachment. Forwards `Range`. |
+| GET | `/api/files/stream` | cookie | Query: `r`. Inline media for the viewer (allow-listed image/video/audio types only; never SVG/HTML). Honours `Range` (passes DSM's 206 through, or slices the stream itself if DSM ignores Range). Sandboxed CSP. |
+| GET | `/api/files/thumb` | cookie | Query: `r`, `size` (`small`/`medium`/`large`), optional `v` (mtime cache-buster). DSM-generated JPEG via `SYNO.FileStation.Thumb`. Max 4 concurrent DSM thumbnail jobs. |
 
-| GET | `/api/files/archive` | cookie | Query: `path` (repeat for several, ≤200). Folders or several items as one zip built by DSM. Always an attachment. |
+| GET | `/api/files/archive` | cookie | Query: `r` (repeat for several, ≤200). Folders or several items as one zip built by DSM. Always an attachment. |
 | POST | `/api/files/folder` | cookie + CSRF | `{parent, name}` → `{item}`. |
 | POST | `/api/files/rename` | cookie + CSRF | `{path, name}` → `{item}`. Shared folders can't be renamed here. |
 | POST | `/api/files/transfer` | cookie + CSRF | `{paths[≤500], dest, mode: "copy"\|"move", overwrite?}` → `{taskId}`. Without `overwrite`, an existing name fails the task with 409 `CONFLICT`. |
@@ -32,9 +34,12 @@ Mutating requests (`POST`, `PUT`, `DELETE`) must send `X-CSRF-Token` (the value 
 | POST | `/api/files/uploads/:id/complete` | cookie + CSRF | All bytes received: pushes the file to DSM in the background with the user's session. |
 | GET | `/api/files/uploads/:id` | cookie | `{id, name, dest, size, received, state: receiving\|pushing\|done\|error, error?}` |
 | DELETE | `/api/files/uploads/:id` | cookie + CSRF | Abort and delete the staged data. |
-| GET | `/api/files/favourites` | cookie | `{items: [{path, name, isDir}]}` for the signed-in user. |
+| GET | `/api/files/favourites` | cookie | `{items: [{path, name, isDir, ref}]}` for the signed-in user. |
 | POST | `/api/files/favourites` | cookie + CSRF | `{path, isDir}`. Max 200. A bookmark only; it never grants access. |
-| DELETE | `/api/files/favourites?path=` | cookie + CSRF | Remove one. |
+| POST | `/api/files/favourites/remove` | cookie + CSRF | Body `{path}`. Remove one. |
+| GET | `/api/files/recents` | cookie | `{items: [{path, name, isDir: false, modifiedAt?, ref}]}`, newest first, max 12, per user. |
+| POST | `/api/files/recents` | cookie + CSRF | Body `{path, modifiedAt?}`. Records an opened file. |
+| POST | `/api/files/recents/clear` | cookie + CSRF | Forget all of the user's recents. |
 
 `FileItem`: `{name, path, isDir, size?, modifiedAt? (unix s), createdAt?, ext?, access?: {read, write, delete}}`. `access` is DSM's ACL summary for display only; DSM re-checks every operation.
 

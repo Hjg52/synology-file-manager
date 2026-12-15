@@ -28,7 +28,9 @@ export class Audit {
       .insert(auditEvents)
       .values({ at: Date.now(), event: e.event, outcome: e.outcome, username: e.username ?? null, ip: e.ip ?? null, detail: e.detail?.slice(0, 500) ?? null })
       .then(undefined, (err: unknown) => this.log.error({ err }, "failed to write audit event"));
-    this.log.info({ audit: e.event, outcome: e.outcome, user: e.username, ip: e.ip, detail: e.detail }, "audit");
+    // File operation details name files and folders: keep them in the audit
+    // table (admin-only) and out of the container's stdout log.
+    this.log.info({ audit: e.event, outcome: e.outcome, user: e.username, ip: e.ip, detail: e.event === "file_op" ? undefined : e.detail }, "audit");
   }
 
   async prune(olderThanDays = 90): Promise<void> {

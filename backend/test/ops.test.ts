@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { mkdtempSync, readdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { login, makeHarness, type Harness } from "./helpers.js";
+import { login, makeHarness, withRef, type Harness } from "./helpers.js";
 
 describe("file operations", () => {
   let h: Harness;
@@ -21,7 +21,7 @@ describe("file operations", () => {
   afterEach(async () => h.close());
 
   const call = (who: { cookie: string; csrf: string }, method: "GET" | "POST" | "PUT" | "DELETE", url: string, payload?: unknown, headers: Record<string, string> = {}) =>
-    h.app.inject({ method, url, cookies: { "__Host-sfm_session": who.cookie }, headers: { "x-csrf-token": who.csrf, ...headers }, ...(payload !== undefined ? { payload: payload as never } : {}) });
+    h.app.inject({ method, url: url.includes("path=") ? withRef(h, who.cookie, url) : url, cookies: { "__Host-sfm_session": who.cookie }, headers: { "x-csrf-token": who.csrf, ...headers }, ...(payload !== undefined ? { payload: payload as never } : {}) });
   const names = (folder: string) => (h.dsm.tree[folder] ?? []).map((e) => e.name).sort();
   const runTask = async (who: typeof alice, res: { json: () => unknown; statusCode: number }) => {
     expect(res.statusCode).toBe(200);
@@ -126,12 +126,12 @@ describe("file operations", () => {
   it("keeps favourites per user, as bookmarks only", async () => {
     await call(alice, "POST", "/api/files/favourites", { path: "/docs/private", isDir: true });
     await call(alice, "POST", "/api/files/favourites", { path: "/docs/private", isDir: true });
-    expect((await call(alice, "GET", "/api/files/favourites")).json()).toEqual({ items: [{ path: "/docs/private", name: "private", isDir: true }] });
+    expect((await call(alice, "GET", "/api/files/favourites")).json()).toMatchObject({ items: [{ path: "/docs/private", name: "private", isDir: true }] });
     expect((await call(bob, "GET", "/api/files/favourites")).json()).toEqual({ items: [] });
     // A bookmark grants nothing: bob still can't list it.
     await call(bob, "POST", "/api/files/favourites", { path: "/docs/private", isDir: true });
-    expect((await call(bob, "GET", "/api/files/list?path=/docs/private")).statusCode).toBe(403);
-    await call(alice, "DELETE", "/api/files/favourites?path=%2Fdocs%2Fprivate");
+    expect((await call(bob, "POST", "/api/files/list", { path: "/docs/private" })).statusCode).toBe(403);
+    await call(alice, "POST", "/api/files/favourites/remove", { path: "/docs/private" });
     expect((await call(alice, "GET", "/api/files/favourites")).json()).toEqual({ items: [] });
   });
 

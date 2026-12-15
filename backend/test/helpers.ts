@@ -27,6 +27,9 @@ export async function makeHarness(env: Record<string, string> = {}, extra: Parti
     SESSION_SECRET: SECRET,
     COOKIE_SECURE: "true",
     LOG_LEVEL: "fatal",
+    // Pin the timeouts the session tests were written against.
+    SESSION_IDLE_MINUTES: "30",
+    SESSION_ABSOLUTE_HOURS: "12",
     ...env,
   });
   const { app, services } = await buildApp({ config, db, logger: pino({ level: "silent" }), now: () => clock.now, ...extra });
@@ -62,4 +65,26 @@ export async function login(h: Harness, username: string, password: string, otp?
 
 export function authed(cookie: string, csrf?: string) {
   return { cookies: { "__Host-sfm_session": cookie }, headers: csrf ? { "x-csrf-token": csrf } : {} };
+}
+
+/** The session-bound ref the server would hand this session for `path`. */
+export function refOf(h: Harness, cookie: string, path: string): string {
+  return h.services.crypto!.sealPath(cookie, path);
+}
+
+/** Rewrite `?path=` query params in a test URL to the caller's own refs (`?r=`). */
+export function withRef(h: Harness, cookie: string | undefined, url: string): string {
+  const [base, query = ""] = url.split("?");
+  const q = new URLSearchParams(query);
+  const out = new URLSearchParams();
+  for (const [k, v] of q) {
+    if (k === "path") out.append("r", cookie ? refOf(h, cookie, v) : "x".repeat(48));
+    else out.append(k, v);
+  }
+  return `${base}?${out}`;
+}
+
+/** POST a folder listing as the browser does. */
+export function listAs(h: Harness, cookie: string, body: Record<string, unknown>) {
+  return h.app.inject({ method: "POST", url: "/api/files/list", payload: body, ...authed(cookie, h.services.crypto!.csrfToken(cookie)) });
 }

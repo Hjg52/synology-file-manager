@@ -1,12 +1,13 @@
 import type { FastifyPluginAsync, FastifyRequest } from "fastify";
-import { and, eq } from "drizzle-orm";
+import { and, desc, eq, notInArray } from "drizzle-orm";
 import { z } from "zod";
 import type { Services } from "../app.js";
 import { AppError } from "../errors.js";
-import { favourites } from "../db/schema.js";
+import { favourites, recents } from "../db/schema.js";
 import { baseName, contentDisposition, DsmPath, FileName } from "../security/paths.js";
 import { CHUNK_MAX_BYTES } from "../ops/uploads.js";
 import { requireSession } from "./guard.js";
+import { pathFromRef, refFor, RefsQuery, withRefs } from "../security/refs.js";
 
 /**
  * Write operations and other per-user features. Every NAS call uses the
@@ -22,7 +23,6 @@ const DeleteBody = z.object({ paths: Paths });
 const IdParam = z.object({ id: z.string().regex(/^[A-Za-z0-9_-]{10,64}$/, "Invalid id.") });
 const SearchBody = z.object({ path: DsmPath, query: z.string().trim().min(1, "Type something to search for.").max(200) });
 const SearchQuery = z.object({ offset: z.coerce.number().int().min(0).max(1_000_000).default(0), limit: z.coerce.number().int().min(1).max(500).default(200) });
-const ArchiveQuery = z.object({ path: z.union([DsmPath, z.array(DsmPath)]).transform((v) => (Array.isArray(v) ? v : [v])) });
 const UploadCreate = z.object({
   dest: DsmPath,
   name: FileName,
@@ -32,8 +32,10 @@ const UploadCreate = z.object({
 });
 const ChunkQuery = z.object({ offset: z.coerce.number().int().min(0).max(2 ** 50) });
 const FavBody = z.object({ path: DsmPath, isDir: z.boolean() });
-const FavQuery = z.object({ path: DsmPath });
+const FavRemove = z.object({ path: DsmPath });
+const RecentBody = z.object({ path: DsmPath });
 const MAX_FAVOURITES = 200;
+const MAX_RECENTS = 12;
 
 const isShareRoot = (p: string) => p.split("/").length === 2;
 const parentOf = (p: string) => p.slice(0, p.lastIndexOf("/")) || "/";
@@ -62,7 +64,7 @@ export const opsRoutes =
       const b = FolderBody.parse(req.body);
       const item = await files().createFolder(dsmOf(req), b.parent, b.name);
       op(req, "create_folder", `${b.parent}/${b.name}`);
-      return { item };
+      return { item: { ...item, ref: refFor(s, req, item.path) } };
     });
 
     app.post("/rename", async (req) => {
@@ -70,7 +72,9 @@ export const opsRoutes =
       if (isShareRoot(b.path)) throw new AppError("INVALID_REQUEST", "Shared folders can only be renamed in DSM.");
       const item = await files().rename(dsmOf(req), b.path, b.name);
       op(req, "rename", `${b.path} -> ${b.name}`);
-      return { item };
+      // The old name no longer exists: drop it from the user's recents.
+      await s.db.delete(recents).where(and(eq(recents.username, userKey(req)), eq(recents.path, b.path)));
+      return { item: { ...item, ref: refFor(s, req, item.path) } };
     });
 
     // --- Background tasks: copy, move, delete -------------------------------
@@ -131,7 +135,8 @@ export const opsRoutes =
       const { id } = IdParam.parse(req.params);
       const q = SearchQuery.parse(req.query);
       const t = s.tasks.get(id, req.appSession!.id, ["search"]);
-      return files().searchList(dsmOf(req), t.dsmTaskId, q.offset, q.limit);
+      const l = await files().searchList(dsmOf(req), t.dsmTaskId, q.offset, q.limit);
+      return { ...l, items: withRefs(s, req, l.items) };
     });
 
     app.delete("/search/:id", async (req) => {
@@ -144,7 +149,8 @@ export const opsRoutes =
 
     // --- Zip download of folders / several items (DSM builds the zip) -------
     app.get("/archive", async (req, reply) => {
-      const { path: paths } = ArchiveQuery.parse(req.query);
+      const { r } = RefsQuery.parse(req.query);
+      const paths = r.map((ref) => pathFromRef(s, req, ref));
       if (paths.length > 200) throw new AppError("INVALID_REQUEST", "Too many items for one zip (max 200).");
       const res = await files().downloadZip(dsmOf(req), paths);
       reply.raw.on("close", () => res.body.destroy());
@@ -197,7 +203,7 @@ export const opsRoutes =
     // --- Favourites (bookmarks only; never grant access) --------------------
     app.get("/favourites", async (req) => {
       const rows = await s.db.select().from(favourites).where(eq(favourites.username, userKey(req))).orderBy(favourites.name);
-      return { items: rows.map((r) => ({ path: r.path, name: r.name, isDir: r.isDir })) };
+      return { items: withRefs(s, req, rows.map((r) => ({ path: r.path, name: r.name, isDir: r.isDir }))) };
     });
 
     app.post("/favourites", async (req) => {
@@ -212,9 +218,35 @@ export const opsRoutes =
       return { ok: true };
     });
 
-    app.delete("/favourites", async (req) => {
-      const q = FavQuery.parse(req.query);
-      await s.db.delete(favourites).where(and(eq(favourites.username, userKey(req)), eq(favourites.path, q.path)));
+    // JSON body, not a query string, so the path stays out of URLs and logs.
+    app.post("/favourites/remove", async (req) => {
+      const b = FavRemove.parse(req.body);
+      await s.db.delete(favourites).where(and(eq(favourites.username, userKey(req)), eq(favourites.path, b.path)));
+      return { ok: true };
+    });
+
+    // --- Recently opened files (per user, server-side) ------------------------
+    // Kept here rather than in browser storage so file names never linger on a
+    // shared computer after sign-out. Display only; never used for access.
+    app.get("/recents", async (req) => {
+      const rows = await s.db.select().from(recents).where(eq(recents.username, userKey(req))).orderBy(desc(recents.openedAt)).limit(MAX_RECENTS);
+      return { items: withRefs(s, req, rows.map((r) => ({ path: r.path, name: r.name, isDir: false, modifiedAt: r.modifiedAt ?? undefined }))) };
+    });
+
+    app.post("/recents", async (req) => {
+      const b = RecentBody.extend({ modifiedAt: z.number().int().min(0).max(4_102_444_800).optional() }).parse(req.body);
+      const user = userKey(req);
+      await s.db
+        .insert(recents)
+        .values({ username: user, path: b.path, name: baseName(b.path), modifiedAt: b.modifiedAt ?? null, openedAt: Date.now() })
+        .onConflictDoUpdate({ target: [recents.username, recents.path], set: { openedAt: Date.now(), modifiedAt: b.modifiedAt ?? null } });
+      const keep = await s.db.select({ p: recents.path }).from(recents).where(eq(recents.username, user)).orderBy(desc(recents.openedAt)).limit(MAX_RECENTS);
+      await s.db.delete(recents).where(and(eq(recents.username, user), notInArray(recents.path, keep.map((k) => k.p))));
+      return { ok: true };
+    });
+
+    app.post("/recents/clear", async (req) => {
+      await s.db.delete(recents).where(eq(recents.username, userKey(req)));
       return { ok: true };
     });
   };

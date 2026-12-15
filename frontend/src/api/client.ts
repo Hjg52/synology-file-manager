@@ -84,11 +84,13 @@ export interface SessionInfo {
 }
 
 export interface SystemStatus {
-  version: string;
+  /** True when the server withheld details because nobody is signed in. */
+  limited?: boolean;
+  version?: string;
   configured: boolean;
   issues: string[];
-  cloudflareAccess: boolean;
-  cookieSecure: boolean;
+  cloudflareAccess?: boolean;
+  cookieSecure?: boolean;
   dsm: {
     reachable: boolean;
     error?: string;
@@ -100,6 +102,12 @@ export interface SystemStatus {
 export interface FileItem {
   name: string;
   path: string;
+  /**
+   * Opaque, session-bound reference the server gives for each item. URLs use
+   * this instead of the path so file names never appear in browser history,
+   * the downloads list or any log. It stops working when the session ends.
+   */
+  ref: string;
   isDir: boolean;
   size?: number;
   modifiedAt?: number;
@@ -120,18 +128,19 @@ export const endpoints = {
   session: () => api<SessionInfo>("/api/auth/session"),
   login: (body: { username: string; password: string; otp?: string }) => api<SessionInfo>("/api/auth/login", { method: "POST", body }),
   logout: () => api<{ authenticated: false }>("/api/auth/logout", { method: "POST", body: {} }),
+  /** Ends every session of this account, on all browsers and devices. */
+  logoutAll: () => api<{ authenticated: false; ended: number }>("/api/auth/logout-all", { method: "POST", body: {} }),
   info: () => api<{ username: string; hostname?: string; supportSharing: boolean }>("/api/files/info"),
   shares: () => api<Listing>("/api/files/shares?limit=500"),
+  /** POSTed so the folder path stays out of the URL. */
   list: (p: { path: string; offset?: number; limit?: number; sortBy: SortBy; sortDir: SortDir }) =>
-    api<Listing>(
-      `/api/files/list?${new URLSearchParams({ path: p.path, offset: String(p.offset ?? 0), limit: String(p.limit ?? 200), sortBy: p.sortBy, sortDir: p.sortDir })}`,
-    ),
-  downloadUrl: (path: string) => `/api/files/download?${new URLSearchParams({ path })}`,
-  streamUrl: (path: string) => `/api/files/stream?${new URLSearchParams({ path })}`,
+    api<Listing>("/api/files/list", { method: "POST", body: { path: p.path, offset: p.offset ?? 0, limit: p.limit ?? 200, sortBy: p.sortBy, sortDir: p.sortDir } }),
+  downloadUrl: (ref: string) => `/api/files/download?${new URLSearchParams({ r: ref })}`,
+  streamUrl: (ref: string) => `/api/files/stream?${new URLSearchParams({ r: ref })}`,
   /** Folders or several items as one zip, built by DSM. */
-  archiveUrl: (paths: string[]) => {
+  archiveUrl: (refs: string[]) => {
     const q = new URLSearchParams();
-    for (const p of paths) q.append("path", p);
+    for (const r of refs) q.append("r", r);
     return `/api/files/archive?${q}`;
   },
   createFolder: (parent: string, name: string) => api<{ item: FileItem }>("/api/files/folder", { method: "POST", body: { parent, name } }),
@@ -145,15 +154,17 @@ export const endpoints = {
   searchClear: (id: string) => api<{ cleared: boolean }>(`/api/files/search/${encodeURIComponent(id)}`, { method: "DELETE" }),
   favourites: () => api<{ items: Favourite[] }>("/api/files/favourites"),
   addFavourite: (path: string, isDir: boolean) => api<{ ok: true }>("/api/files/favourites", { method: "POST", body: { path, isDir } }),
-  removeFavourite: (path: string) => api<{ ok: true }>(`/api/files/favourites?${new URLSearchParams({ path })}`, { method: "DELETE" }),
+  removeFavourite: (path: string) => api<{ ok: true }>("/api/files/favourites/remove", { method: "POST", body: { path } }),
+  recents: () => api<{ items: FileItem[] }>("/api/files/recents"),
+  addRecent: (path: string, modifiedAt?: number) => api<{ ok: true }>("/api/files/recents", { method: "POST", body: { path, ...(modifiedAt ? { modifiedAt } : {}) } }),
   uploadCreate: (body: { dest: string; name: string; size: number; mtime?: number; overwrite: boolean }) =>
     api<UploadStatus & { chunkSize: number }>("/api/files/uploads", { method: "POST", body }),
   uploadComplete: (id: string) => api<UploadStatus>(`/api/files/uploads/${encodeURIComponent(id)}/complete`, { method: "POST", body: {} }),
   uploadStatus: (id: string) => api<UploadStatus>(`/api/files/uploads/${encodeURIComponent(id)}`),
   uploadAbort: (id: string) => api<{ aborted: boolean }>(`/api/files/uploads/${encodeURIComponent(id)}`, { method: "DELETE" }),
   /** `v` (file mtime) busts the browser cache when a file changes. */
-  thumbUrl: (path: string, size: "small" | "medium" | "large", v?: number) =>
-    `/api/files/thumb?${new URLSearchParams({ path, size, ...(v ? { v: String(v) } : {}) })}`,
+  thumbUrl: (ref: string, size: "small" | "medium" | "large", v?: number) =>
+    `/api/files/thumb?${new URLSearchParams({ r: ref, size, ...(v ? { v: String(v) } : {}) })}`,
 };
 
 export interface TaskStatus {
@@ -164,6 +175,7 @@ export interface TaskStatus {
 }
 export interface Favourite {
   path: string;
+  ref: string;
   name: string;
   isDir: boolean;
 }

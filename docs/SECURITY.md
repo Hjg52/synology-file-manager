@@ -17,23 +17,30 @@
 | Expired/revoked DSM sessions | DSM 106/107/119/150 end the app session immediately. |
 | Destructive operations (delete/move/overwrite) | Every write is a DSM call with the user's own sid, so DSM's ACLs apply; CSRF token required; shared-folder roots can't be renamed/moved/deleted from the app; overwrite only on explicit "Replace"; delete asks for confirmation and mentions DSM's Recycle Bin; every write is in the audit log (`file_op`). |
 | Upload abuse | Size limit (`UPLOAD_MAX_BYTES`), free-space check, ≤8 active uploads per session, chunk ≤64 MB with exact declared length, strict offsets, staging files `0600` with random names, never served back, wiped on start-up and after 6 h. Upload/task ids are bound to the session that created them. |
+| File/folder names leaking outside the signed-in session | The address bar always shows `/browse`; the current folder lives in the tab's history state, never the URL (so not in browser history, sync or autocomplete). GET URLs carry session-bound encrypted refs, never paths; listings and other path-carrying requests are POST bodies. Request logs record the route pattern only (Fastify's URL logging is off); `file_op` details go to the admin-only audit table, not stdout. Recently opened files are stored per user on the server, not in browser storage. Sign-out and session expiry send `Clear-Site-Data: "cache"`; cached thumbnails are keyed by session-bound URLs, so another account on the same browser can't be served them. `Referrer-Policy: no-referrer`, `X-Robots-Tag: noindex`. |
+| Anonymous reconnaissance | Before sign-in, every file route answers the same `401 Please sign in.` (checked before any input validation, so a path's existence or shape isn't revealed). `/api/system/status` tells an anonymous caller only whether the app is configured and DSM is reachable. Session cookie is a browser-session cookie (no `Max-Age`). |
+| Reaching the container without Cloudflare (LAN, tunnel misconfiguration) | With Access configured, every request but `/healthz` needs a valid Access JWT (issuer, audience, RS256), so not even the sign-in page is served. Optional `CF_ACCESS_ALLOWED_EMAILS` allow-list checked by the app. Production refuses sign-in without Access unless `ALLOW_WITHOUT_CF_ACCESS=true`. |
+| Session left open elsewhere | 15-minute idle and 8-hour absolute limits by default; browser-session cookie; "Sign out everywhere" ends all of an account's sessions. |
 | Secret rotation | Changing `SESSION_SECRET` invalidates all sessions safely (decrypt fails → treated as expired). |
 
 ## Audit log
 
-`audit_events` records: login success/failure (with reason code), logout, file operations (`file_op`: create folder, rename, copy, move, delete, upload, cancel, with paths), session expiry, access denied (method + route + DSM code), CSRF rejection, rate limiting, Access identity mismatch. It never stores passwords, OTPs, sids, tokens or cookie values. Retained 90 days.
+`audit_events` records: login success/failure (with reason code), logout, file operations (`file_op`: create folder, rename, copy, move, delete, upload, cancel, with paths; paths are kept in the table only, never written to stdout), session expiry, access denied (method + route + DSM code), CSRF rejection, rate limiting, Access identity mismatch. It never stores passwords, OTPs, sids, tokens or cookie values. Retained `AUDIT_RETENTION_DAYS` (default 30).
 
 ## Known limitations (prototype)
 
 - DSM Secure SignIn approve-sign-in / passkeys are not available through the documented API; TOTP is.
 - Trusted-device 2FA skip is not implemented (users enter a code each login when 2FA is on).
-- `/api/system/status` is unauthenticated (by design for the setup screen); it reveals no hostnames or secrets. Keep the app behind Cloudflare Access.
+- `/api/system/status` is unauthenticated (for the sign-in and setup screens). Once configured it only reveals "configured" and "DSM reachable" to anonymous callers. Keep the app behind Cloudflare Access.
+- Cloudflare terminates TLS, so Cloudflare can technically see traffic, including file names in request bodies. Refs keep names out of URLs, which is what Cloudflare analytics and logs record.
+- The browser's own download list shows a downloaded file's name (unavoidable); its source URL is an opaque, expired-after-sign-out ref.
 - Account lockout is in memory and resets on container restart; the per-IP limiter is also in memory. Acceptable for a single-instance home deployment.
 - Lockout keyed by username can be used to lock a known user out for 15 minutes (accepted trade-off; Cloudflare Access in front limits who can try).
 
 ## Operational guidance
 
-- Always set `CF_ACCESS_TEAM_DOMAIN` and `CF_ACCESS_AUD` in production.
+- Follow `docs/HARDENING.md` (Cloudflare Access policy, cookie binding, tunnel hostnames, DSM and router).
+- Always set `CF_ACCESS_TEAM_DOMAIN`, `CF_ACCESS_AUD` and `CF_ACCESS_ALLOWED_EMAILS` in production.
 - Keep `COOKIE_SECURE=true` (default) behind Cloudflare.
 - Bind the container port to `127.0.0.1` (default) unless cloudflared runs elsewhere on your LAN.
 - Prefer verifying DSM's certificate (`DSM_CA_FILE`); `http://10.223.0.1:5000` (the pinned Docker gateway, i.e. the NAS) is acceptable because traffic never leaves the NAS.
