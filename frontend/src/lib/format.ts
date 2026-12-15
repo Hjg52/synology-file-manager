@@ -38,7 +38,28 @@ export function pathCrumbs(path: string): { name: string; path: string }[] {
  * (privacy: folder names never appear in the address bar or browser history).
  * Anything malformed is treated as "no folder" (the share list).
  */
+const sealedPaths = new Map<string, string>();
+
+/** History state for a folder. `secret` folders are only resolvable until the page reloads. */
+export function stateFor(path: string | null, secret = false): { path: string } | { k: string } | null {
+  if (!path) return null;
+  if (!secret) return { path };
+  // getRandomValues works on plain-http LAN addresses too (randomUUID doesn't).
+  const k = Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, "0")).join("");
+  sealedPaths.set(k, path);
+  return { k };
+}
+
+/** Forget every in-memory folder (used by "Lock all"). */
+export function forgetSealedPaths() {
+  sealedPaths.clear();
+}
+
 export function pathFromState(state: unknown): string | null {
+  // Folders inside unlocked locked folders are kept as a key into memory, so
+  // a reload (which locks them again) can't reopen them or show their names.
+  const k = (state as { k?: unknown } | null)?.k;
+  if (typeof k === "string") return sealedPaths.get(k) ?? null;
   const p = (state as { path?: unknown } | null)?.path;
   return typeof p === "string" && p.startsWith("/") && p.length > 1 && p.length <= 4096 ? p : null;
 }

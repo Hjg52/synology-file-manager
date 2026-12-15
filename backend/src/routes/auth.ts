@@ -79,6 +79,7 @@ export const authRoutes =
       const session = req.appSession!;
       await s.sessions!.destroy(session.id);
       s.tasks.dropOwner(session.id);
+      s.locks.lockAll(session.id);
       await s.uploads?.dropOwner(session.id);
       await s.dsm!.logout(session.dsm);
       clearSessionCookie(reply, s.cookieName, s.config.COOKIE_SECURE);
@@ -91,6 +92,7 @@ export const authRoutes =
       const session = req.appSession!;
       const ended = await s.sessions!.destroyAllFor(session.username);
       s.tasks.dropOwner(session.id);
+      s.locks.lockAll(session.id);
       await s.uploads?.dropOwner(session.id);
       // Other sessions' staged uploads and task tracking are swept on schedule.
       for (const dsm of ended) if (dsm) void s.dsm!.logout(dsm);

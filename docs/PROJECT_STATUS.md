@@ -1,6 +1,6 @@
 # Project status
 
-_Last updated: 2026-12-15 (v0.2.1)_
+_Last updated: 2026-12-15 (v0.3.0)_
 
 ## Where we are
 Live on the DS223 behind Cloudflare Tunnel + Access since 2026-12-14 (sign-in, browsing, downloads, media). v0.2.0 adds the file-manager features below; they pass automated tests against the fake DSM and a browser walkthrough, but **have not yet been exercised on the real NAS**.
@@ -11,6 +11,7 @@ Live on the DS223 behind Cloudflare Tunnel + Access since 2026-12-14 (sign-in, b
 - Media: thumbnails, picture viewer, video/audio streaming with seeking, loop, slideshow.
 - v0.2.0: upload (chunked, resumable, drag-and-drop, conflict → Replace), new folder, rename, copy/move/delete with progress and cancel, zip download, recursive DSM search, multi-select (Ctrl/Shift/checkboxes, Ctrl+A) with a selection toolbar, Delete/F2 shortcuts, favourites and recently opened files (server, per user).
 - v0.2.1 privacy hardening (see `docs/SECURITY_REVIEW_2026-12-15.md`): no file or folder names in URLs, browser history, server logs or browser storage; session-bound download links; recents stored per user on the server; cache cleared on sign-out; anonymous status reduced to configured/reachable. Round 2 (same version): Access token required for every route incl. the sign-in page, `CF_ACCESS_ALLOWED_EMAILS`, production fails closed without Access, no media caching, 15 min / 8 h sessions, 30-day audit, sign out everywhere. Ops checklist: `docs/HARDENING.md`.
+- v0.3.0: password-locked folders with an optional disguise name, unlocked until the page is reloaded (TD-019); one click opens folders and media, Shift/Ctrl/right click selects (TD-020); home screen icon and web app manifest (TD-021).
 - `scripts/update-nas.sh` updates the NAS from GitHub keeping `.env`.
 
 ## Not done / known gaps
@@ -20,7 +21,7 @@ Live on the DS223 behind Cloudflare Tunnel + Access since 2026-12-14 (sign-in, b
 - Filter/search box is hidden on phone-width screens.
 
 ## Next step
-Merge the v0.2.1 privacy PR, publish the NAS build, update the NAS, work through `docs/HARDENING.md` (sets `.env` keys before the update), clear the site's old browser history once. Then:
+Merge the v0.3.0 PR, publish the NAS build, update the NAS, then try locking, unlocking and reloading on the real NAS and add the app to a phone's home screen. Earlier step, if not done yet: merge the v0.2.1 privacy PR, publish the NAS build, update the NAS, work through `docs/HARDENING.md` (sets `.env` keys before the update), clear the site's old browser history once. Then:
 Harry tries each write operation once on the NAS and runs the two-account live test (`scripts/live-permission-test.mjs`, now 31 checks incl. link replay).
 
 ## Resume notes for future sessions

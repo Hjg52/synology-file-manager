@@ -37,6 +37,8 @@
 - Account lockout is in memory and resets on container restart; the per-IP limiter is also in memory. Acceptable for a single-instance home deployment.
 - Lockout keyed by username can be used to lock a known user out for 15 minutes (accepted trade-off; Cloudflare Access in front limits who can try).
 
+- Folder locks (v0.3.0) hide folders inside this app only. They are not encryption and not a permission: DSM, File Station and SMB show the folder normally, and anyone with the DSM password can read it elsewhere. Renaming or moving a locked folder outside this app drops its lock.
+
 ## Operational guidance
 
 - Follow `docs/HARDENING.md` (Cloudflare Access policy, cookie binding, tunnel hostnames, DSM and router).

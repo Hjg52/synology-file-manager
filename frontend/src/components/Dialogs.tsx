@@ -159,7 +159,8 @@ export function FolderPicker({ title, action, start, exclude, onPick, onClose }:
     queryKey: ["picker", at],
     queryFn: async () => (at === null ? endpoints.shares() : endpoints.list({ path: at, sortBy: "name", sortDir: "asc", limit: 1000 })),
   });
-  const folders = (q.data?.items ?? []).filter((i) => i.isDir);
+  // Locked folders can't be a destination (and have no real path to offer).
+  const folders = (q.data?.items ?? []).filter((i) => i.isDir && i.lock?.state !== "locked");
   const blocked = (p: string) => exclude.some((x) => p === x || p.startsWith(x + "/"));
   const up = at === null ? null : at.lastIndexOf("/") > 0 ? at.slice(0, at.lastIndexOf("/")) : null;
   return (

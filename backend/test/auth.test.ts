@@ -172,7 +172,7 @@ describe("unconfigured app", () => {
   it("starts, reports what is missing, and refuses login", async () => {
     const config = loadConfig({ NODE_ENV: "test", LOG_LEVEL: "fatal" });
     const db = openDb(":memory:");
-    const { app } = await buildApp({ config, db, logger: pino({ level: "silent" }) });
+    const { app } = await buildApp({ config, db, logger: pino({ level: "silent" }), lockKey: Buffer.alloc(32, 7) });
     const status = await app.inject({ method: "GET", url: "/api/system/status" });
     expect(status.statusCode).toBe(200);
     expect(status.json()).toMatchObject({ configured: false, dsm: { reachable: false } });

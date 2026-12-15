@@ -71,3 +71,21 @@ export const recents = sqliteTable(
   },
   (t) => [primaryKey({ columns: [t.username, t.path] }), index("recents_user_idx").on(t.username, t.openedAt)],
 );
+
+/**
+ * Per-user folder locks (TD-019). Path and disguise name are encrypted with
+ * the folder-lock key; the password is a scrypt hash. Never used to grant
+ * access: a lock can only hide or refuse, DSM still decides everything else.
+ */
+export const folderLocks = sqliteTable(
+  "folder_locks",
+  {
+    id: text("id").primaryKey(),
+    username: text("username").notNull(),
+    pathEnc: text("path_enc").notNull(),
+    disguiseEnc: text("disguise_enc"),
+    pwHash: text("pw_hash").notNull(),
+    createdAt: integer("created_at").notNull(),
+  },
+  (t) => [index("folder_locks_user_idx").on(t.username)],
+);

@@ -2,13 +2,14 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link, useLocation, useNavigate } from "react-router-dom";
 import { useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
-  ArrowDown, ArrowUp, ChevronRight, Clock, Copy, Download, Eye, FileArchive, FolderInput, FolderOpen, FolderPlus, HardDrive, Info, LayoutGrid, List, LogOut, Menu, Monitor, Moon,
+  ArrowDown, ArrowUp, ChevronRight, Clock, Copy, Download, Eye, FileArchive, FolderInput, FolderLock, FolderOpen, FolderPlus, HardDrive, Info, KeyRound, LayoutGrid, List, Lock, LockOpen, LogOut, Menu, Monitor, Moon,
   MoreHorizontal, Pencil, Play, Plus, RefreshCw, Search, Star, StarOff, Sun, Trash2, Upload, X,
 } from "lucide-react";
-import { ApiError, endpoints, type FileItem, type SortBy, type SortDir } from "../api/client";
+import { ApiError, endpoints, isLocked, type FileItem, type SortBy, type SortDir } from "../api/client";
 import { useAuth } from "../lib/auth";
 import { useTheme, type ThemePref } from "../lib/theme";
-import { formatBytes, formatDate, formatDateFull, pathCrumbs, pathFromState } from "../lib/format";
+import { forgetSealedPaths, formatBytes, formatDate, formatDateFull, pathCrumbs, pathFromState, stateFor } from "../lib/format";
+import { LockDialog, LockSettingsDialog, UnlockDialog } from "../components/LockDialogs";
 import { FileIcon, fileKind } from "../components/FileIcon";
 import { GridThumb, ListThumb } from "../components/Thumb";
 import { Viewer } from "../components/Viewer";
@@ -29,7 +30,9 @@ export function BrowserPage() {
   const location = useLocation();
   const path = pathFromState(location.state);
   const routerNavigate = useNavigate();
-  const navigate = useCallback((p: string | null) => routerNavigate("/browse", { state: p ? { path: p } : null, replace: false }), [routerNavigate]);
+  // `secret`: a folder inside an unlocked locked folder. Its history entry
+  // only resolves until the page reloads (which locks everything again).
+  const navigate = useCallback((p: string | null, secret = false) => routerNavigate("/browse", { state: stateFor(p, secret), replace: false }), [routerNavigate]);
   const qc = useQueryClient();
   const activity = useActivity();
   const [navOpen, setNavOpen] = useState(false);
@@ -46,6 +49,8 @@ export function BrowserPage() {
   const [dialog, setDialog] = useState<Dialog | null>(null);
   const [search, setSearch] = useState<{ query: string; id: string; root: string } | null>(null);
   const [dragging, setDragging] = useState(false);
+  /** Something was unlocked since the page loaded: offer "Lock all". */
+  const [unlockedAny, setUnlockedAny] = useState(false);
   const [recents, pushRecent] = useRecents();
   const filterRef = useRef<HTMLInputElement>(null);
   const fileInput = useRef<HTMLInputElement>(null);
@@ -92,6 +97,13 @@ export function BrowserPage() {
     return f ? allItems.filter((i) => i.name.toLowerCase().includes(f)) : allItems;
   }, [allItems, filter, search]);
 
+  const inLock = path !== null && !search && Boolean(listing.data?.pages[0]?.inLock);
+  const lockedErr = (listing.error as ApiError | null)?.code === "LOCKED";
+  // A history entry pointing inside a folder that is locked again: go to the top.
+  useEffect(() => {
+    if (lockedErr) routerNavigate("/browse", { state: null, replace: true });
+  }, [lockedErr, routerNavigate]);
+
   const total = search ? results.data?.total : path === null ? shares.data?.total : listing.data?.pages[0]?.total;
   const loading = search ? results.isLoading : path === null ? shares.isLoading : listing.isLoading;
   const error = (search ? results.error : path === null ? shares.error : listing.error) as ApiError | null;
@@ -103,22 +115,25 @@ export function BrowserPage() {
 
   const open = useCallback(
     (item: FileItem) => {
-      if (item.isDir) return navigate(item.path);
-      pushRecent(item);
+      if (isLocked(item)) return setDialog({ type: "unlock", item });
+      if (item.isDir) return navigate(item.path, inLock || item.lock?.state === "unlocked");
+      if (!inLock) pushRecent(item);
       if (mediaKind(item.name, item.isDir)) setViewing(item.path);
       else download(item);
     },
-    [navigate, pushRecent],
+    [navigate, pushRecent, inLock],
   );
 
   const select = useCallback(
     (p: string, mods: { toggle?: boolean; range?: boolean } = {}) => {
+      // Locked folders are placeholders: they can't be selected or acted on.
+      if (p.startsWith("locked:")) return;
       if (mods.range && cursor) {
         const a = items.findIndex((i) => i.path === cursor);
         const b = items.findIndex((i) => i.path === p);
         if (a >= 0 && b >= 0) {
           const [lo, hi] = a < b ? [a, b] : [b, a];
-          setPicked(new Set(items.slice(lo, hi + 1).map((i) => i.path)));
+          setPicked(new Set(items.slice(lo, hi + 1).filter((i) => !isLocked(i)).map((i) => i.path)));
           return;
         }
       }
@@ -202,7 +217,7 @@ export function BrowserPage() {
       }
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "a") {
         e.preventDefault();
-        setPicked(new Set(items.map((i) => i.path)));
+        setPicked(new Set(items.filter((i) => !isLocked(i)).map((i) => i.path)));
         return;
       }
       const idx = items.findIndex((i) => i.path === cursor);
@@ -211,7 +226,8 @@ export function BrowserPage() {
         e.preventDefault();
         const step = e.key === "ArrowDown" || e.key === "ArrowRight" ? 1 : -1;
         const next = items[Math.max(0, Math.min(items.length - 1, idx === -1 ? 0 : idx + step))]!;
-        if (e.shiftKey) setPicked((p) => new Set([...p, next.path]));
+        if (isLocked(next)) setPicked(e.shiftKey ? (p) => p : new Set());
+        else if (e.shiftKey) setPicked((p) => new Set([...p, next.path]));
         else setPicked(new Set([next.path]));
         setCursor(next.path);
         document.getElementById(rowId(next.path))?.scrollIntoView({ block: "nearest" });
@@ -247,6 +263,7 @@ export function BrowserPage() {
   }, [menu, newMenu]);
 
   const showMenu = (item: FileItem, x: number, y: number) => {
+    if (isLocked(item)) return setMenu({ items: [item], x, y });
     // Right-clicking inside a multi-selection acts on the whole selection.
     if (picked.has(item.path) && picked.size > 1) setMenu({ items: selection, x, y });
     else {
@@ -256,13 +273,43 @@ export function BrowserPage() {
   };
 
   const currentShare = (search?.root ?? path)?.split("/")[1];
+  const afterLockChange = () => {
+    void qc.invalidateQueries({ queryKey: ["list"] });
+    void qc.invalidateQueries({ queryKey: ["shares"] });
+    void qc.invalidateQueries({ queryKey: ["favourites"] });
+    void qc.invalidateQueries({ queryKey: ["recents"] });
+    void qc.invalidateQueries({ queryKey: ["picker"] });
+  };
+  const lockAllNow = async () => {
+    await endpoints.lockAll().catch(() => undefined);
+    setUnlockedAny(false);
+    forgetSealedPaths();
+    setViewing(null);
+    setDetails(null);
+    if (inLock) routerNavigate("/browse", { state: null, replace: true });
+    afterLockChange();
+  };
+  const lockOneNow = async (item: FileItem) => {
+    await endpoints.lockOne(item.lock!.id).catch(() => undefined);
+    afterLockChange();
+  };
   const canWrite = path !== null && !search;
   const handlers: ItemHandlers = {
     items,
     isSelected: (p) => picked.has(p),
-    onSelect: (p, e) => select(p, { toggle: e.ctrlKey || e.metaKey, range: e.shiftKey }),
+    // One click opens folders and pictures/videos. Shift, Ctrl or Cmd click
+    // (or right click, or the checkbox) selects. Other files select on one
+    // click and download on a double click, so nothing downloads by accident.
+    onClick: (item, e) => {
+      if (e.detail > 1) return; // second click of a double click: already handled
+      if (e.shiftKey || e.ctrlKey || e.metaKey) return select(item.path, { toggle: true });
+      if (item.isDir || mediaKind(item.name, item.isDir)) return open(item);
+      select(item.path);
+    },
+    onDoubleClick: (item) => {
+      if (!item.isDir && !mediaKind(item.name, item.isDir)) open(item);
+    },
     onToggle: (p) => select(p, { toggle: true }),
-    onOpen: open,
     onMenu: showMenu,
     showPath: Boolean(search),
   };
@@ -297,12 +344,19 @@ export function BrowserPage() {
               ))}
             </div>
           )}
-          {shares.data?.items.map((s) => (
+          {shares.data?.items.map((s) =>
+            isLocked(s) ? (
+              <button key={s.path} className={`${navCls(false)} w-full`} onClick={() => setDialog({ type: "unlock", item: s })}>
+                <FileIcon name={s.name} isDir size="sm" locked />
+                <span className="truncate">{s.name}</span>
+              </button>
+            ) : (
             <Link key={s.path} replace={false} to="/browse" state={{ path: s.path }} className={navCls(currentShare === s.name)}>
               <FileIcon name={s.name} isDir size="sm" />
               <span className="truncate">{s.name}</span>
             </Link>
-          ))}
+            ),
+          )}
           {shares.data && shares.data.items.length === 0 && <p className="px-2.5 text-[13px] text-ink-3">Your account can't see any shared folders.</p>}
 
           {Boolean(favs.data?.items.length) && (
@@ -312,8 +366,8 @@ export function BrowserPage() {
                 <button
                   key={f.path}
                   className={`${navCls(f.isDir && path === f.path)} w-full`}
-                  title={f.path}
-                  onClick={() => (f.isDir ? navigate(f.path) : open({ name: f.name, path: f.path, ref: f.ref, isDir: false }))}
+                  title={isLocked(f) ? undefined : f.path}
+                  onClick={() => (isLocked(f) ? setDialog({ type: "unlock", item: { ...f, isDir: true } }) : f.isDir ? navigate(f.path, f.lock?.state === "unlocked") : open({ name: f.name, path: f.path, ref: f.ref, isDir: false }))}
                 >
                   <Star size={15} strokeWidth={1.75} className="shrink-0 text-accent" aria-hidden />
                   <span className="truncate">{f.name}</span>
@@ -352,7 +406,7 @@ export function BrowserPage() {
               </Button>
             </div>
           ) : (
-            <Breadcrumbs path={path} />
+            <Breadcrumbs path={lockedErr ? null : path} secret={inLock} />
           )}
           <div className="ml-auto flex items-center gap-1.5">
             {path !== null && (
@@ -403,6 +457,11 @@ export function BrowserPage() {
                 <LayoutGrid size={15} />
               </IconButton>
             </div>
+            {unlockedAny && (
+              <IconButton label="Lock all unlocked folders now" onClick={() => void lockAllNow()}>
+                <LockOpen size={15} />
+              </IconButton>
+            )}
             <IconButton label="Refresh" onClick={() => (search ? results.refetch() : path === null ? shares.refetch() : listing.refetch())}>
               <RefreshCw size={15} className={listing.isFetching || shares.isFetching || (search && !results.data?.finished) ? "animate-spin" : ""} />
             </IconButton>
@@ -466,8 +525,8 @@ export function BrowserPage() {
                 sort={sort}
                 sortable={path !== null && !search}
                 onSort={(by) => setSort((s) => ({ by, dir: s.by === by && s.dir === "asc" ? "desc" : "asc" }))}
-                allSelected={items.length > 0 && selection.length === items.length}
-                onSelectAll={(on) => setPicked(on ? new Set(items.map((i) => i.path)) : new Set())}
+                allSelected={selection.length > 0 && selection.length === items.filter((i) => !isLocked(i)).length}
+                onSelectAll={(on) => setPicked(on ? new Set(items.filter((i) => !isLocked(i)).map((i) => i.path)) : new Set())}
               />
             ) : (
               <FileGrid {...handlers} />
@@ -510,6 +569,10 @@ export function BrowserPage() {
           onDelete={() => setDialog({ type: "delete", items: menu.items })}
           onFavourite={() => void toggleFavourite(menu.items[0]!)}
           onShowInFolder={search ? () => navigate(parentOf(menu.items[0]!.path)) : undefined}
+          onLock={search ? undefined : () => setDialog({ type: "lock", item: menu.items[0]! })}
+          onUnlock={() => setDialog({ type: "unlock", item: menu.items[0]! })}
+          onLockNow={() => void lockOneNow(menu.items[0]!)}
+          onLockSettings={() => setDialog({ type: "lockSettings", item: menu.items[0]! })}
         />
       )}
 
@@ -580,6 +643,20 @@ export function BrowserPage() {
         </ConfirmDialog>
       )}
 
+      {dialog?.type === "lock" && <LockDialog item={dialog.item} onDone={() => (clearSelection(), afterLockChange())} onClose={() => setDialog(null)} />}
+      {dialog?.type === "unlock" && (
+        <UnlockDialog
+          item={dialog.item}
+          onClose={() => setDialog(null)}
+          onUnlocked={(real) => {
+            setUnlockedAny(true);
+            afterLockChange();
+            navigate(real, true);
+          }}
+        />
+      )}
+      {dialog?.type === "lockSettings" && <LockSettingsDialog item={dialog.item} onDone={afterLockChange} onClose={() => setDialog(null)} />}
+
       {viewing && viewable.length > 0 && <Viewer items={viewable} startPath={viewing} onClose={() => setViewing(null)} />}
       <ActivityPanel />
     </div>
@@ -591,7 +668,10 @@ type Dialog =
   | { type: "rename"; item: FileItem }
   | { type: "delete"; items: FileItem[] }
   | { type: "transfer"; mode: "copy" | "move"; items: FileItem[] }
-  | { type: "error"; message: string };
+  | { type: "error"; message: string }
+  | { type: "lock"; item: FileItem }
+  | { type: "unlock"; item: FileItem }
+  | { type: "lockSettings"; item: FileItem };
 
 const MENU_BTN = "flex w-full items-center gap-2.5 rounded-md px-2.5 py-1.5 text-left text-[13px] text-ink hover:bg-surface-2 disabled:opacity-40";
 const navCls = (active: boolean) =>
@@ -684,7 +764,7 @@ function download(item: FileItem) {
 
 const rowId = (p: string) => "item-" + encodeURIComponent(p);
 
-function Breadcrumbs({ path }: { path: string | null }) {
+function Breadcrumbs({ path, secret }: { path: string | null; secret: boolean }) {
   const crumbs = path ? pathCrumbs(path) : [];
   return (
     <nav aria-label="Breadcrumb" className="flex min-w-0 items-center text-[13.5px]">
@@ -703,7 +783,7 @@ function Breadcrumbs({ path }: { path: string | null }) {
                 {c.name}
               </span>
             ) : (
-              <Link replace={false} to="/browse" state={{ path: c.path }} className="truncate rounded-md px-1.5 py-1 text-ink-2 hover:bg-surface-2 hover:text-ink">
+              <Link replace={false} to="/browse" state={stateFor(c.path, secret)} className="truncate rounded-md px-1.5 py-1 text-ink-2 hover:bg-surface-2 hover:text-ink">
                 {c.name}
               </Link>
             )}
@@ -717,9 +797,9 @@ function Breadcrumbs({ path }: { path: string | null }) {
 interface ItemHandlers {
   items: FileItem[];
   isSelected: (p: string) => boolean;
-  onSelect: (p: string, e: React.MouseEvent) => void;
+  onClick: (i: FileItem, e: React.MouseEvent) => void;
+  onDoubleClick: (i: FileItem) => void;
   onToggle: (p: string) => void;
-  onOpen: (i: FileItem) => void;
   onMenu: (i: FileItem, x: number, y: number) => void;
   /** Search results: show where each item lives. */
   showPath?: boolean;
@@ -740,7 +820,7 @@ function Check({ checked, label, onChange, className = "" }: { checked: boolean;
 }
 
 function FileTable({
-  items, isSelected, onSelect, onToggle, onOpen, onMenu, showPath, sort, onSort, sortable, allSelected, onSelectAll,
+  items, isSelected, onClick, onDoubleClick, onToggle, onMenu, showPath, sort, onSort, sortable, allSelected, onSelectAll,
 }: ItemHandlers & { sort: { by: SortBy; dir: SortDir }; onSort: (b: SortBy) => void; sortable: boolean; allSelected: boolean; onSelectAll: (on: boolean) => void }) {
   const Head = ({ by, label, className = "" }: { by: SortBy; label: string; className?: string }) => (
     <th scope="col" className={`h-9 px-3 font-medium ${className}`} aria-sort={sort.by === by ? (sort.dir === "asc" ? "ascending" : "descending") : "none"}>
@@ -777,18 +857,18 @@ function FileTable({
               id={rowId(item.path)}
               aria-selected={sel}
               tabIndex={-1}
-              className={`group cursor-default select-none ${sel ? "bg-accent-soft" : "hover:bg-surface-2/70"}`}
-              onClick={(e) => (e.stopPropagation(), onSelect(item.path, e))}
-              onDoubleClick={() => onOpen(item)}
+              className={`group cursor-pointer select-none ${sel ? "bg-accent-soft" : "hover:bg-surface-2/70"}`}
+              onClick={(e) => (e.stopPropagation(), onClick(item, e))}
+              onDoubleClick={() => onDoubleClick(item)}
               onContextMenu={(e) => (e.preventDefault(), e.stopPropagation(), onMenu(item, e.clientX, e.clientY))}
             >
               <td className="border-b border-line py-1.5 pl-4">
-                <Check
+                {!isLocked(item) && <Check
                   checked={sel}
                   label={`Select ${item.name}`}
                   onChange={() => onToggle(item.path)}
                   className={sel || any ? "" : "opacity-0 focus:opacity-100 group-hover:opacity-100 max-sm:opacity-100"}
-                />
+                />}
               </td>
               <td className="border-b border-line py-1.5 pl-1 pr-3">
                 <span className="flex min-w-0 items-center gap-3">
@@ -814,7 +894,7 @@ function FileTable({
               </td>
               <td className="tabular hidden border-b border-line px-3 text-ink-2 sm:table-cell">{formatDate(item.modifiedAt)}</td>
               <td className="tabular hidden border-b border-line px-3 text-right text-ink-2 md:table-cell">{item.isDir ? "" : formatBytes(item.size)}</td>
-              <td className="hidden truncate border-b border-line px-3 text-ink-2 lg:table-cell">{fileKind(item.name, item.isDir).label}</td>
+              <td className="hidden truncate border-b border-line px-3 text-ink-2 lg:table-cell">{item.lock ? (isLocked(item) ? "Locked folder" : "Unlocked folder") : fileKind(item.name, item.isDir).label}</td>
             </tr>
           );
         })}
@@ -823,7 +903,7 @@ function FileTable({
   );
 }
 
-function FileGrid({ items, isSelected, onSelect, onToggle, onOpen, onMenu, showPath }: ItemHandlers) {
+function FileGrid({ items, isSelected, onClick, onDoubleClick, onToggle, onMenu, showPath }: ItemHandlers) {
   const any = items.some((i) => isSelected(i.path));
   return (
     <ul className="grid grid-cols-[repeat(auto-fill,minmax(150px,1fr))] gap-2 p-4 md:p-5" role="listbox" aria-label="Files" aria-multiselectable="true">
@@ -835,19 +915,19 @@ function FileGrid({ items, isSelected, onSelect, onToggle, onOpen, onMenu, showP
             id={rowId(item.path)}
             role="option"
             aria-selected={sel}
-            className={`group relative flex cursor-default select-none flex-col gap-2 rounded-xl border p-1.5 pb-2.5 ${
+            className={`group relative flex cursor-pointer select-none flex-col gap-2 rounded-xl border p-1.5 pb-2.5 ${
               sel ? "border-accent/40 bg-accent-soft" : "border-transparent hover:bg-surface-2/70"
             }`}
-            onClick={(e) => (e.stopPropagation(), onSelect(item.path, e))}
-            onDoubleClick={() => onOpen(item)}
+            onClick={(e) => (e.stopPropagation(), onClick(item, e))}
+            onDoubleClick={() => onDoubleClick(item)}
             onContextMenu={(e) => (e.preventDefault(), e.stopPropagation(), onMenu(item, e.clientX, e.clientY))}
           >
-            <Check
+            {!isLocked(item) && <Check
               checked={sel}
               label={`Select ${item.name}`}
               onChange={() => onToggle(item.path)}
               className={`absolute left-3 top-3 z-10 ${sel || any ? "" : "opacity-0 focus:opacity-100 group-hover:opacity-100"}`}
-            />
+            />}
             <GridThumb item={item} />
             <span className="px-1">
               <span className="line-clamp-2 break-words text-[13px] leading-snug text-ink" title={item.name}>
@@ -879,10 +959,23 @@ function ContextMenu(p: {
   onDelete: () => void;
   onFavourite: () => void;
   onShowInFolder?: () => void;
+  onLock?: () => void;
+  onUnlock: () => void;
+  onLockNow: () => void;
+  onLockSettings: () => void;
 }) {
   const one = p.items.length === 1 ? p.items[0]! : null;
+  if (one && isLocked(one)) {
+    return (
+      <div role="menu" className="fixed z-50 w-52 rounded-xl border border-line bg-surface p-1 shadow-pop" style={{ left: Math.max(4, Math.min(p.x, window.innerWidth - 220)), top: Math.max(4, Math.min(p.y, window.innerHeight - 60)) }}>
+        <button role="menuitem" className={MENU_BTN} onClick={p.onUnlock} autoFocus>
+          <KeyRound size={15} /> Unlock…
+        </button>
+      </div>
+    );
+  }
   const left = Math.min(p.x, window.innerWidth - 220);
-  const top = Math.min(p.y, window.innerHeight - (p.readOnly ? 170 : 330));
+  const top = Math.min(p.y, window.innerHeight - (p.readOnly ? 220 : 400));
   const media = one ? mediaKind(one.name, one.isDir) : null;
   const play = media === "video" || media === "audio";
   return (
@@ -931,6 +1024,27 @@ function ContextMenu(p: {
             <Info size={15} /> Properties
           </button>
         </>
+      )}
+      {one?.lock?.state === "unlocked" ? (
+        <>
+          <div className="my-1 border-t border-line" />
+          <button role="menuitem" className={MENU_BTN} onClick={p.onLockNow}>
+            <Lock size={15} /> Lock now
+          </button>
+          <button role="menuitem" className={MENU_BTN} onClick={p.onLockSettings}>
+            <KeyRound size={15} /> Lock settings…
+          </button>
+        </>
+      ) : (
+        one?.isDir &&
+        p.onLock && (
+          <>
+            <div className="my-1 border-t border-line" />
+            <button role="menuitem" className={MENU_BTN} onClick={p.onLock}>
+              <FolderLock size={15} /> Lock with password…
+            </button>
+          </>
+        )
       )}
     </div>
   );

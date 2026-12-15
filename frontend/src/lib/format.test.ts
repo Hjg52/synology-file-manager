@@ -23,3 +23,20 @@ describe("format helpers", () => {
     expect(pathFromState({ path: 42 })).toBeNull();
   });
 });
+
+describe("history state for folders inside unlocked locks", () => {
+  it("keeps normal folders as plain paths", async () => {
+    const { stateFor, pathFromState } = await import("./format");
+    expect(stateFor("/docs")).toEqual({ path: "/docs" });
+    expect(pathFromState(stateFor("/docs"))).toBe("/docs");
+  });
+  it("keeps secret folders only as an in-memory key that a reload forgets", async () => {
+    const { stateFor, pathFromState, forgetSealedPaths } = await import("./format");
+    const st = stateFor("/docs/private", true) as { k: string };
+    expect(JSON.stringify(st)).not.toContain("private");
+    expect(pathFromState(st)).toBe("/docs/private");
+    forgetSealedPaths();
+    expect(pathFromState(st)).toBeNull();
+    expect(pathFromState({ k: "unknown" })).toBeNull();
+  });
+});

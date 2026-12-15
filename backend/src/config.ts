@@ -63,6 +63,8 @@ const EnvSchema = z.object({
 
   DATA_DIR: z.string().default("./data"),
   STATIC_DIR: z.string().optional(),
+  /** Key that encrypts folder-lock records. Default: DATA_DIR/folder-locks.key (created on first start). Back it up with the database. */
+  FOLDER_LOCK_KEY_FILE: z.string().optional(),
 
   /** Largest single file accepted for upload (bytes). Default 20 GiB. */
   UPLOAD_MAX_BYTES: z.coerce.number().int().min(1024 * 1024).max(2 ** 50).default(20 * 1024 ** 3),

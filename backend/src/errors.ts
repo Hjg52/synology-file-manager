@@ -24,6 +24,7 @@ export type ErrorCode =
   | "INVALID_REQUEST"
   | "INVALID_PATH"
   | "CONFLICT"
+  | "LOCKED"
   | "BUSY"
   | "INTERNAL";
 
@@ -49,6 +50,7 @@ const STATUS: Record<ErrorCode, number> = {
   INVALID_REQUEST: 400,
   INVALID_PATH: 400,
   CONFLICT: 409,
+  LOCKED: 423,
   BUSY: 503,
   INTERNAL: 500,
 };

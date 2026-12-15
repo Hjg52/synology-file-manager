@@ -37,6 +37,14 @@ Mutating requests (`POST`, `PUT`, `DELETE`) must send `X-CSRF-Token` (the value 
 | GET | `/api/files/favourites` | cookie | `{items: [{path, name, isDir, ref}]}` for the signed-in user. |
 | POST | `/api/files/favourites` | cookie + CSRF | `{path, isDir}`. Max 200. A bookmark only; it never grants access. |
 | POST | `/api/files/favourites/remove` | cookie + CSRF | Body `{path}`. Remove one. |
+| POST | `/api/files/locks` | cookie + CSRF | `{path, password, disguise?}`. Lock a folder (DSM must let the user list it). Shows as locked straight away. |
+| POST | `/api/files/locks/:id/unlock` | cookie + CSRF | `{password}` → `{path, ref}`. Unlocked for this session until `lock-all`/`lock`. 5 wrong passwords → 15 min wait. |
+| POST | `/api/files/locks/:id/lock` | cookie + CSRF | Lock one again. |
+| POST | `/api/files/locks/lock-all` | cookie + CSRF | Lock everything for this session. The browser calls this on every page load. |
+| POST | `/api/files/locks/:id/update` | cookie + CSRF | `{password, disguise, newPassword?}`. |
+| POST | `/api/files/locks/:id/remove` | cookie + CSRF | `{password}`. |
+
+Locked folders appear in listings as `{name: <disguise or real name>, path: "locked:<id>", ref: "", isDir: true, lock: {id, state: "locked"}}`; anything inside them is left out of listings, search, favourites and recents, and every route that takes a path or ref inside one answers `423 LOCKED`. Unlocked ones carry `lock: {id, state: "unlocked", disguise}`, and listings inside them carry `inLock: true`.
 | GET | `/api/files/recents` | cookie | `{items: [{path, name, isDir: false, modifiedAt?, ref}]}`, newest first, max 12, per user. |
 | POST | `/api/files/recents` | cookie + CSRF | Body `{path, modifiedAt?}`. Records an opened file. |
 | POST | `/api/files/recents/clear` | cookie + CSRF | Forget all of the user's recents. |
