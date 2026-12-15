@@ -144,8 +144,9 @@ export function PasskeysDialog({ onClose }: { onClose: () => void }) {
           </form>
         )}
         <p className="text-xs text-ink-3">
-          If you change your NAS password, passkeys stop working and are removed the next time they're used; set them up again. Sign out everywhere and the panic
-          button don't remove passkeys.
+          A passkey only works on a device that has signed in here with your password and code at least once. After the panic button, every device needs your
+          password and code once more before its passkey works again. If you change your NAS password, passkeys are removed the next time they're used; set them
+          up again.
         </p>
       </div>
     </Modal>

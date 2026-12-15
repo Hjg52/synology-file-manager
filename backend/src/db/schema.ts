@@ -113,3 +113,19 @@ export const passkeys = sqliteTable(
   },
   (t) => [index("passkeys_user_idx").on(t.username)],
 );
+
+/**
+ * Browsers that may use passkey sign-in (TD-032): only those that signed in
+ * with password (+ 2-step code) since the account's last panic. The cookie
+ * value is random; only its SHA-256 is stored.
+ */
+export const trustedBrowsers = sqliteTable(
+  "trusted_browsers",
+  {
+    idHash: text("id_hash").primaryKey(),
+    username: text("username").notNull(),
+    createdAt: integer("created_at").notNull(),
+    lastUsedAt: integer("last_used_at").notNull(),
+  },
+  (t) => [index("trusted_browsers_user_idx").on(t.username)],
+);

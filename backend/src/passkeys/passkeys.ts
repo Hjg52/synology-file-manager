@@ -1,5 +1,5 @@
 import { createCipheriv, createDecipheriv, createHash, hkdfSync, randomBytes } from "node:crypto";
-import { and, eq } from "drizzle-orm";
+import { and, asc, eq, lt } from "drizzle-orm";
 import {
   generateAuthenticationOptions,
   generateRegistrationOptions,
@@ -12,7 +12,7 @@ import {
   type WebAuthnCredential,
 } from "@simplewebauthn/server";
 import type { Db } from "../db/client.js";
-import { passkeys } from "../db/schema.js";
+import { passkeys, trustedBrowsers } from "../db/schema.js";
 import { AppError } from "../errors.js";
 
 /**
@@ -31,6 +31,9 @@ const CHALLENGE_TTL_MS = 2 * 60_000;
 const ENROL_TTL_MS = 5 * 60_000;
 const MAX_PENDING = 200;
 const MAX_PER_USER = 10;
+const MAX_BROWSERS_PER_USER = 20;
+/** A browser that hasn't signed in for this long must use password + code again. */
+export const BROWSER_TRUST_DAYS = 90;
 
 export interface PasskeySecret {
   password: string;
@@ -94,6 +97,37 @@ export class Passkeys {
   /** Removes a passkey by id whatever its account (its secret went stale). */
   async drop(id: string): Promise<void> {
     await this.db.delete(passkeys).where(eq(passkeys.id, id));
+  }
+
+  // --- trusted browsers (TD-032) ------------------------------------------------
+
+  /** After a password (+ code) sign-in: returns a new cookie value for this browser. */
+  async trustBrowser(username: string, previous: string | undefined): Promise<string> {
+    if (previous) await this.db.delete(trustedBrowsers).where(eq(trustedBrowsers.idHash, hash(previous)));
+    const token = randomBytes(32).toString("base64url");
+    const t = this.now();
+    await this.db.insert(trustedBrowsers).values({ idHash: hash(token), username, createdAt: t, lastUsedAt: t });
+    const rows = await this.db.select({ idHash: trustedBrowsers.idHash }).from(trustedBrowsers).where(eq(trustedBrowsers.username, username)).orderBy(asc(trustedBrowsers.lastUsedAt));
+    for (const r of rows.slice(0, Math.max(0, rows.length - MAX_BROWSERS_PER_USER))) await this.db.delete(trustedBrowsers).where(eq(trustedBrowsers.idHash, r.idHash));
+    return token;
+  }
+
+  async browserTrusted(token: string | undefined, username: string): Promise<boolean> {
+    if (!token) return false;
+    const [row] = await this.db.select().from(trustedBrowsers).where(eq(trustedBrowsers.idHash, hash(token)));
+    if (!row || row.username !== username) return false;
+    if (row.lastUsedAt < this.now() - BROWSER_TRUST_DAYS * 86_400_000) return false;
+    await this.db.update(trustedBrowsers).set({ lastUsedAt: this.now() }).where(eq(trustedBrowsers.idHash, row.idHash));
+    return true;
+  }
+
+  /** Panic button: no browser may use a passkey until it signs in with password (+ code) again. */
+  async forgetBrowsers(username: string): Promise<void> {
+    await this.db.delete(trustedBrowsers).where(eq(trustedBrowsers.username, username));
+  }
+
+  async pruneBrowsers(): Promise<void> {
+    await this.db.delete(trustedBrowsers).where(lt(trustedBrowsers.lastUsedAt, this.now() - BROWSER_TRUST_DAYS * 86_400_000));
   }
 
   // --- enrolment ---------------------------------------------------------------
@@ -276,6 +310,8 @@ export class Passkeys {
     for (const [k, e] of this.enrolments) if (e.expires <= t) this.enrolments.delete(k);
   }
 }
+
+const hash = (token: string) => createHash("sha256").update(token, "utf8").digest("hex");
 
 const aad = (username: string, id: string) => Buffer.from(`passkey|${username}|${id}`, "utf8");
 

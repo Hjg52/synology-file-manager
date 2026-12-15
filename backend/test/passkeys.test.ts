@@ -95,15 +95,20 @@ describe("passkeys", () => {
   let h: Harness;
   beforeEach(async () => {
     h = await makeHarness({ PUBLIC_ORIGIN: ORIGIN });
+    device = undefined;
   });
   afterEach(async () => h.close());
 
+  /** This test browser's "may use passkeys" cookie (TD-032). */
+  let device: string | undefined;
   const post = (url: string, payload: unknown, cookie?: string, csrf?: string) =>
-    h.app.inject({ method: "POST", url, payload: payload as never, ...(cookie ? authed(cookie, csrf) : { headers: { "x-csrf-token": "login" } }) });
+    h.app.inject({ method: "POST", url, payload: payload as never, ...(cookie ? authed(cookie, csrf) : { headers: { "x-csrf-token": "login" }, cookies: device ? { "__Host-sfm_device": device } : {} }) });
 
   const signIn = async (user: string, pw: string, otp?: string) => {
     const r = await login(h, user, pw, otp);
     expect(r.res.statusCode, r.res.body).toBe(200);
+    device = cookieFrom(r.res, "__Host-sfm_device");
+    expect(device).toBeTruthy();
     return { cookie: r.cookie!, csrf: r.body.csrfToken! };
   };
 
@@ -230,6 +235,54 @@ describe("passkeys", () => {
     expect((await post(`/api/auth/passkeys/${id}/remove`, {}, bob.cookie, bob.csrf)).statusCode).toBe(404);
     expect((await post(`/api/auth/passkeys/${id}/remove`, {}, s.cookie, s.csrf)).statusCode).toBe(200);
     expect((await passkeyLogin(auth)).res.statusCode).toBe(401);
+  });
+
+  it("after the panic button, every device needs password + code before its passkey works again", async () => {
+    const auth = new SoftAuthenticator();
+    const s = await signIn("carol", "carol-pw", "123456");
+    await enrol(auth, s, "carol-pw", "123456");
+    const phone = device;
+    // A second browser that also signed in with password + code.
+    const laptop = cookieFrom((await login(h, "carol", "carol-pw", "123456")).res, "__Host-sfm_device");
+    device = laptop;
+    expect((await passkeyLogin(auth)).res.statusCode).toBe(200);
+
+    const s2 = await signIn("carol", "carol-pw", "123456");
+    const out = await post("/api/auth/panic", {}, s2.cookie, s2.csrf);
+    expect(out.statusCode).toBe(200);
+
+    // Neither old browser can use the passkey now, not even the one that pressed panic.
+    for (const d of [phone, laptop, device]) {
+      device = d;
+      const r = (await passkeyLogin(auth)).res;
+      expect(r.statusCode).toBe(403);
+      expect(r.json().error.message).toMatch(/password and verification code/);
+    }
+    // A full sign-in on one device re-enables the passkey there only.
+    h.dsm.logins = [];
+    await signIn("carol", "carol-pw", "123456");
+    expect(h.dsm.logins).toEqual([{ account: "carol", otp: true, device: false }]);
+    expect((await passkeyLogin(auth)).res.statusCode).toBe(200);
+    device = laptop;
+    expect((await passkeyLogin(auth)).res.statusCode).toBe(403);
+  });
+
+  it("a browser that never signed in with a password can't use a passkey", async () => {
+    const auth = new SoftAuthenticator();
+    const s = await signIn("alice", "alice-pw");
+    await enrol(auth, s, "alice-pw");
+    device = undefined;
+    expect((await passkeyLogin(auth)).res.statusCode).toBe(403);
+    device = "made-up-value";
+    expect((await passkeyLogin(auth)).res.statusCode).toBe(403);
+  });
+
+  it("another account's browser marker doesn't count", async () => {
+    const auth = new SoftAuthenticator();
+    const s = await signIn("alice", "alice-pw");
+    await enrol(auth, s, "alice-pw");
+    await signIn("bob", "bob-pw"); // replaces this browser's marker with bob's
+    expect((await passkeyLogin(auth)).res.statusCode).toBe(403);
   });
 
   it("set-up needs a session and CSRF token", async () => {

@@ -269,6 +269,7 @@ export async function buildApp(deps: AppDeps): Promise<{ app: FastifyInstance; s
         }
         await audit.prune(config.AUDIT_RETENTION_DAYS);
         tasks.sweep();
+        await passkeys?.pruneBrowsers();
         await uploads?.sweep();
       } catch (err) {
         logger.error({ err: safeErr(err) }, "session sweep failed");
@@ -293,6 +294,13 @@ export function setSessionCookie(reply: FastifyReply, name: string, value: strin
   // A browser-session cookie (no Max-Age): it goes when the browser closes.
   // The server still enforces the idle and absolute limits on its own.
   reply.setCookie(name, value, { httpOnly: true, secure, sameSite: "strict", path: "/" });
+}
+
+/** Marks a browser that may use passkey sign-in (TD-032). Holds no access by itself. */
+export const deviceCookieName = (secure: boolean) => (secure ? "__Host-sfm_device" : "sfm_device");
+
+export function setDeviceCookie(reply: FastifyReply, value: string, secure: boolean, days: number): void {
+  reply.setCookie(deviceCookieName(secure), value, { httpOnly: true, secure, sameSite: "strict", path: "/", maxAge: days * 86_400 });
 }
 
 const PUBLIC_ICONS = new Set(["/apple-touch-icon.png", "/apple-touch-icon-precomposed.png", "/icon-192.png", "/icon-512.png", "/favicon.svg"]);
