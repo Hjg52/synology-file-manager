@@ -1,6 +1,6 @@
 # syntax=docker/dockerfile:1.7
-# Runtime-only image from the prebuilt bundle that CI publishes on every push
-# to main (GitHub release "nas-latest", asset sfm-bundle.tar.gz).
+# Runtime-only image from the prebuilt bundle (bundle/sfm-bundle.tar.gz on
+# branch nas-build, published by scripts/publish-nas-build.sh).
 #
 # Used by scripts/update-nas.sh so the DS223 never runs `npm ci` or a build:
 # those took many minutes and could stall on 2 GB of RAM. The bundle holds
