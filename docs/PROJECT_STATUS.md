@@ -1,24 +1,25 @@
 # Project status
 
-_Last updated: 2026-12-14 (session 1)_
+_Last updated: 2026-12-15 (v0.2.0)_
 
 ## Where we are
-Phase 0 research done. Phase 1 integration and most of Phase 2 foundation are built and pass automated tests against a fake DSM. **Nothing has been run against the real DS223 yet.**
+Live on the DS223 behind Cloudflare Tunnel + Access since 2026-12-14 (sign-in, browsing, downloads, media). v0.2.0 adds the file-manager features below; they pass automated tests against the fake DSM and a browser walkthrough, but **have not yet been exercised on the real NAS**.
 
 ## Working
-- Sign in with DSM account (password, plus TOTP 2-step code), sign out, session expiry.
-- Shared-folder list, folder browsing (list/grid, sort, filter, breadcrumbs, keyboard nav, properties), single-file download (streamed).
-- Setup/diagnostics page, light/dark theme, responsive layout.
-- Docker image (read-only, non-root, no NAS mounts), compose file for Container Manager.
+- Sign in with DSM account (password + TOTP), sign out, session expiry. Cloudflare Access JWT verified.
+- Browse shared folders (list/grid, sort, filter, breadcrumbs, keyboard nav, properties), streamed download.
+- Media: thumbnails, picture viewer, video/audio streaming with seeking, loop, slideshow.
+- v0.2.0: upload (chunked, resumable, drag-and-drop, conflict → Replace), new folder, rename, copy/move/delete with progress and cancel, zip download, recursive DSM search, multi-select (Ctrl/Shift/checkboxes, Ctrl+A) with a selection toolbar, Delete/F2 shortcuts, favourites (server, per user) and recently opened files (this browser).
+- `scripts/update-nas.sh` updates the NAS from GitHub keeping `.env`.
 
 ## Not done / known gaps
-- Live verification (see TEST_RESULTS L1-L15).
-- Upload, create/rename/move/copy/delete, server-side search, multi-select: Phase 3.
-- Previews, sharing, favourites: Phase 4.
-- Trusted-device 2FA skip.
+- Two-account live permission test (`scripts/live-permission-test.mjs`): still to run. Sharing links stay off until it passes.
+- Live check of v0.2.0 write operations on the DS223 (DSM's Upload API and background-task shapes are from the official guide; the upload sends `_sid` in the multipart body and falls back to the query string if DSM rejects that).
+- Folder upload (drag a whole folder), PDF preview, storage view, trusted-device 2FA.
+- Filter/search box is hidden on phone-width screens.
 
 ## Next step
-Deploy to the NAS and run `scripts/live-permission-test.mjs` with two accounts. Then start Phase 3 with uploads (streamed multipart to `SYNO.FileStation.Upload`).
+Harry updates the NAS (`scripts/update-nas.sh`), tries each write operation once, and runs the two-account live test. Then: security review (Harry is switching model for it).
 
 ## Resume notes for future sessions
 - Repo layout: npm workspaces `backend/` (Fastify) and `frontend/` (Vite React).

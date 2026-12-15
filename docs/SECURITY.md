@@ -15,11 +15,13 @@
 | Header injection via file names | `Content-Disposition` built from a sanitised ASCII fallback + RFC 5987 encoding (tested with CR/LF/quotes). |
 | Container compromise blast radius | Runs as `node` (uid 1000), read-only root FS, `cap_drop: ALL`, `no-new-privileges`, memory limit, no NAS volumes mounted. |
 | Expired/revoked DSM sessions | DSM 106/107/119/150 end the app session immediately. |
+| Destructive operations (delete/move/overwrite) | Every write is a DSM call with the user's own sid, so DSM's ACLs apply; CSRF token required; shared-folder roots can't be renamed/moved/deleted from the app; overwrite only on explicit "Replace"; delete asks for confirmation and mentions DSM's Recycle Bin; every write is in the audit log (`file_op`). |
+| Upload abuse | Size limit (`UPLOAD_MAX_BYTES`), free-space check, ≤8 active uploads per session, chunk ≤64 MB with exact declared length, strict offsets, staging files `0600` with random names, never served back, wiped on start-up and after 6 h. Upload/task ids are bound to the session that created them. |
 | Secret rotation | Changing `SESSION_SECRET` invalidates all sessions safely (decrypt fails → treated as expired). |
 
 ## Audit log
 
-`audit_events` records: login success/failure (with reason code), logout, session expiry, access denied (method + route + DSM code), CSRF rejection, rate limiting, Access identity mismatch. It never stores passwords, OTPs, sids, tokens or cookie values. Retained 90 days.
+`audit_events` records: login success/failure (with reason code), logout, file operations (`file_op`: create folder, rename, copy, move, delete, upload, cancel, with paths), session expiry, access denied (method + route + DSM code), CSRF rejection, rate limiting, Access identity mismatch. It never stores passwords, OTPs, sids, tokens or cookie values. Retained 90 days.
 
 ## Known limitations (prototype)
 

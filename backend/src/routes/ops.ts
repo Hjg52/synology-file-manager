@@ -1,0 +1,220 @@
+import type { FastifyPluginAsync, FastifyRequest } from "fastify";
+import { and, eq } from "drizzle-orm";
+import { z } from "zod";
+import type { Services } from "../app.js";
+import { AppError } from "../errors.js";
+import { favourites } from "../db/schema.js";
+import { baseName, contentDisposition, DsmPath, FileName } from "../security/paths.js";
+import { CHUNK_MAX_BYTES } from "../ops/uploads.js";
+import { requireSession } from "./guard.js";
+
+/**
+ * Write operations and other per-user features. Every NAS call uses the
+ * caller's own DSM session; DSM decides what is allowed. These routes only
+ * validate input shape and keep track of the user's own background work.
+ */
+
+const Paths = z.array(DsmPath).min(1, "Choose at least one item.").max(500, "Too many items selected (max 500).");
+const FolderBody = z.object({ parent: DsmPath, name: FileName });
+const RenameBody = z.object({ path: DsmPath, name: FileName });
+const TransferBody = z.object({ paths: Paths, dest: DsmPath, mode: z.enum(["copy", "move"]), overwrite: z.boolean().default(false) });
+const DeleteBody = z.object({ paths: Paths });
+const IdParam = z.object({ id: z.string().regex(/^[A-Za-z0-9_-]{10,64}$/, "Invalid id.") });
+const SearchBody = z.object({ path: DsmPath, query: z.string().trim().min(1, "Type something to search for.").max(200) });
+const SearchQuery = z.object({ offset: z.coerce.number().int().min(0).max(1_000_000).default(0), limit: z.coerce.number().int().min(1).max(500).default(200) });
+const ArchiveQuery = z.object({ path: z.union([DsmPath, z.array(DsmPath)]).transform((v) => (Array.isArray(v) ? v : [v])) });
+const UploadCreate = z.object({
+  dest: DsmPath,
+  name: FileName,
+  size: z.number().int().min(0).max(2 ** 50),
+  mtime: z.number().int().min(0).max(4_102_444_800_000).optional(),
+  overwrite: z.boolean().default(false),
+});
+const ChunkQuery = z.object({ offset: z.coerce.number().int().min(0).max(2 ** 50) });
+const FavBody = z.object({ path: DsmPath, isDir: z.boolean() });
+const FavQuery = z.object({ path: DsmPath });
+const MAX_FAVOURITES = 200;
+
+const isShareRoot = (p: string) => p.split("/").length === 2;
+const parentOf = (p: string) => p.slice(0, p.lastIndexOf("/")) || "/";
+const userKey = (req: FastifyRequest) => req.appSession!.username.toLowerCase();
+
+export const opsRoutes =
+  (s: Services): FastifyPluginAsync =>
+  async (app) => {
+    app.addHook("preHandler", requireSession(s));
+    app.addHook("onSend", async (_req, reply, payload) => {
+      if (!reply.hasHeader("cache-control")) reply.header("cache-control", "no-store");
+      return payload;
+    });
+    // Upload chunks arrive as raw bytes; hand the stream straight to the
+    // upload manager (it enforces the declared length) instead of buffering.
+    app.addContentTypeParser("application/octet-stream", { bodyLimit: CHUNK_MAX_BYTES }, (_req, payload, done) => done(null, payload));
+
+    const op = (req: FastifyRequest, name: string, detail: string) => {
+      s.audit.record({ event: "file_op", outcome: "success", username: req.appSession!.username, ip: req.ip, detail: `${name}: ${detail}` });
+    };
+    const files = () => s.files!;
+    const dsmOf = (req: FastifyRequest) => req.appSession!.dsm;
+
+    // --- Simple, synchronous operations ------------------------------------
+    app.post("/folder", async (req) => {
+      const b = FolderBody.parse(req.body);
+      const item = await files().createFolder(dsmOf(req), b.parent, b.name);
+      op(req, "create_folder", `${b.parent}/${b.name}`);
+      return { item };
+    });
+
+    app.post("/rename", async (req) => {
+      const b = RenameBody.parse(req.body);
+      if (isShareRoot(b.path)) throw new AppError("INVALID_REQUEST", "Shared folders can only be renamed in DSM.");
+      const item = await files().rename(dsmOf(req), b.path, b.name);
+      op(req, "rename", `${b.path} -> ${b.name}`);
+      return { item };
+    });
+
+    // --- Background tasks: copy, move, delete -------------------------------
+    app.post("/transfer", async (req) => {
+      const b = TransferBody.parse(req.body);
+      for (const p of b.paths) {
+        if (isShareRoot(p) && b.mode === "move") throw new AppError("INVALID_REQUEST", "Shared folders can't be moved.");
+        if (b.dest === p || b.dest.startsWith(p + "/")) throw new AppError("INVALID_REQUEST", "A folder can't be copied or moved into itself.");
+        if (b.mode === "move" && parentOf(p) === b.dest) throw new AppError("INVALID_REQUEST", "Those items are already in that folder.");
+      }
+      const dsmTaskId = await files().copyMoveStart(dsmOf(req), b.paths, b.dest, b.mode === "move", b.overwrite);
+      const task = s.tasks.add({ owner: req.appSession!.id, username: req.appSession!.username, kind: b.mode, dsmTaskId, label: `${b.paths.length} item(s) to ${b.dest}` });
+      op(req, b.mode, `${b.paths.length} item(s) [${b.paths.slice(0, 5).join(", ")}${b.paths.length > 5 ? ", …" : ""}] -> ${b.dest}${b.overwrite ? " (overwrite)" : ""}`);
+      return { taskId: task.id };
+    });
+
+    app.post("/delete", async (req) => {
+      const b = DeleteBody.parse(req.body);
+      if (b.paths.some(isShareRoot)) throw new AppError("INVALID_REQUEST", "Shared folders can't be deleted here.");
+      const dsmTaskId = await files().deleteStart(dsmOf(req), b.paths);
+      const task = s.tasks.add({ owner: req.appSession!.id, username: req.appSession!.username, kind: "delete", dsmTaskId, label: `${b.paths.length} item(s)` });
+      op(req, "delete", `${b.paths.length} item(s) [${b.paths.slice(0, 5).join(", ")}${b.paths.length > 5 ? ", …" : ""}]`);
+      return { taskId: task.id };
+    });
+
+    app.get("/tasks/:id", async (req) => {
+      const { id } = IdParam.parse(req.params);
+      const t = s.tasks.get(id, req.appSession!.id, ["copy", "move", "delete"]);
+      try {
+        const st = t.kind === "delete" ? await files().deleteStatus(dsmOf(req), t.dsmTaskId) : await files().copyMoveStatus(dsmOf(req), t.dsmTaskId);
+        if (st.finished) s.tasks.remove(t.id);
+        // `current` is a path the user's own task is touching; safe to show them.
+        return { kind: t.kind, finished: st.finished, progress: st.finished ? 1 : st.progress, current: st.current };
+      } catch (err) {
+        s.tasks.remove(t.id);
+        throw err;
+      }
+    });
+
+    app.post("/tasks/:id/cancel", async (req) => {
+      const { id } = IdParam.parse(req.params);
+      const t = s.tasks.get(id, req.appSession!.id, ["copy", "move", "delete"]);
+      await files().stopTask(dsmOf(req), t.kind === "delete" ? "delete" : "copymove", t.dsmTaskId);
+      s.tasks.remove(t.id);
+      op(req, "cancel", t.kind);
+      return { cancelled: true };
+    });
+
+    // --- Search (DSM's own search, run as the user) --------------------------
+    app.post("/search", async (req) => {
+      const b = SearchBody.parse(req.body);
+      const dsmTaskId = await files().searchStart(dsmOf(req), b.path, b.query);
+      const task = s.tasks.add({ owner: req.appSession!.id, username: req.appSession!.username, kind: "search", dsmTaskId, label: b.path });
+      return { searchId: task.id };
+    });
+
+    app.get("/search/:id", async (req) => {
+      const { id } = IdParam.parse(req.params);
+      const q = SearchQuery.parse(req.query);
+      const t = s.tasks.get(id, req.appSession!.id, ["search"]);
+      return files().searchList(dsmOf(req), t.dsmTaskId, q.offset, q.limit);
+    });
+
+    app.delete("/search/:id", async (req) => {
+      const { id } = IdParam.parse(req.params);
+      const t = s.tasks.get(id, req.appSession!.id, ["search"]);
+      s.tasks.remove(t.id);
+      await files().searchClean(dsmOf(req), t.dsmTaskId);
+      return { cleared: true };
+    });
+
+    // --- Zip download of folders / several items (DSM builds the zip) -------
+    app.get("/archive", async (req, reply) => {
+      const { path: paths } = ArchiveQuery.parse(req.query);
+      if (paths.length > 200) throw new AppError("INVALID_REQUEST", "Too many items for one zip (max 200).");
+      const res = await files().downloadZip(dsmOf(req), paths);
+      reply.raw.on("close", () => res.body.destroy());
+      const name = paths.length === 1 ? baseName(paths[0]!) : baseName(parentOf(paths[0]!)) || "download";
+      reply.header("content-type", "application/zip");
+      reply.header("content-disposition", contentDisposition(`${name}.zip`));
+      reply.header("x-content-type-options", "nosniff");
+      const len = res.headers["content-length"];
+      if (len !== undefined) reply.header("content-length", Array.isArray(len) ? len[0] : len);
+      req.log.info({ user: req.appSession!.username, op: "archive", count: paths.length }, "zip download");
+      return reply.send(res.body);
+    });
+
+    // --- Chunked uploads ----------------------------------------------------
+    app.post("/uploads", async (req) => {
+      const b = UploadCreate.parse(req.body);
+      const st = await s.uploads!.create(req.appSession!.id, req.appSession!.username, b);
+      return { ...st, chunkSize: 32 * 1024 * 1024 };
+    });
+
+    app.put("/uploads/:id", async (req) => {
+      const { id } = IdParam.parse(req.params);
+      const { offset } = ChunkQuery.parse(req.query);
+      if (!req.headers["content-type"]?.startsWith("application/octet-stream")) {
+        throw new AppError("INVALID_REQUEST", "Upload chunks must be sent as application/octet-stream.");
+      }
+      const length = Number(req.headers["content-length"]);
+      if (!Number.isSafeInteger(length)) throw new AppError("INVALID_REQUEST", "Content-Length is required.");
+      return s.uploads!.writeChunk(id, req.appSession!.id, offset, length, req.body as NodeJS.ReadableStream as never);
+    });
+
+    app.post("/uploads/:id/complete", async (req) => {
+      const { id } = IdParam.parse(req.params);
+      const st = s.uploads!.complete(id, req.appSession!.id, dsmOf(req));
+      op(req, "upload", `${st.dest}/${st.name} (${st.size} bytes)`);
+      return st;
+    });
+
+    app.get("/uploads/:id", async (req) => {
+      const { id } = IdParam.parse(req.params);
+      return s.uploads!.status(id, req.appSession!.id);
+    });
+
+    app.delete("/uploads/:id", async (req) => {
+      const { id } = IdParam.parse(req.params);
+      await s.uploads!.abort(id, req.appSession!.id);
+      return { aborted: true };
+    });
+
+    // --- Favourites (bookmarks only; never grant access) --------------------
+    app.get("/favourites", async (req) => {
+      const rows = await s.db.select().from(favourites).where(eq(favourites.username, userKey(req))).orderBy(favourites.name);
+      return { items: rows.map((r) => ({ path: r.path, name: r.name, isDir: r.isDir })) };
+    });
+
+    app.post("/favourites", async (req) => {
+      const b = FavBody.parse(req.body);
+      const user = userKey(req);
+      const count = (await s.db.select({ p: favourites.path }).from(favourites).where(eq(favourites.username, user))).length;
+      if (count >= MAX_FAVOURITES) throw new AppError("CONFLICT", `You can keep up to ${MAX_FAVOURITES} favourites.`);
+      await s.db
+        .insert(favourites)
+        .values({ username: user, path: b.path, name: baseName(b.path), isDir: b.isDir, createdAt: Date.now() })
+        .onConflictDoNothing();
+      return { ok: true };
+    });
+
+    app.delete("/favourites", async (req) => {
+      const q = FavQuery.parse(req.query);
+      await s.db.delete(favourites).where(and(eq(favourites.username, userKey(req)), eq(favourites.path, q.path)));
+      return { ok: true };
+    });
+  };

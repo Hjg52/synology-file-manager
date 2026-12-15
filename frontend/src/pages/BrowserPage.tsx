@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
-import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
+import { useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
-  ArrowDown, ArrowUp, ChevronRight, Download, FolderOpen, HardDrive, Info, LayoutGrid, List, LogOut, Menu, Monitor, MoreHorizontal, Play, Eye, Moon, RefreshCw, Search, Sun, X,
+  ArrowDown, ArrowUp, ChevronRight, Clock, Copy, Download, Eye, FileArchive, FolderInput, FolderOpen, FolderPlus, HardDrive, Info, LayoutGrid, List, LogOut, Menu, Monitor, Moon,
+  MoreHorizontal, Pencil, Play, Plus, RefreshCw, Search, Star, StarOff, Sun, Trash2, Upload, X,
 } from "lucide-react";
 import { ApiError, endpoints, type FileItem, type SortBy, type SortDir } from "../api/client";
 import { useAuth } from "../lib/auth";
@@ -13,6 +14,9 @@ import { GridThumb, ListThumb } from "../components/Thumb";
 import { Viewer } from "../components/Viewer";
 import { mediaKind } from "../lib/media";
 import { Button, IconButton, Logo } from "../components/ui";
+import { ConfirmDialog, FolderPicker, NameDialog } from "../components/Dialogs";
+import { ActivityPanel } from "../components/ActivityPanel";
+import { useActivity } from "../lib/activity";
 
 const PAGE = 200;
 type View = "list" | "grid";
@@ -21,69 +25,168 @@ export function BrowserPage() {
   const params = useParams();
   const path = pathFromRoute(params["*"]);
   const navigate = useNavigate();
+  const qc = useQueryClient();
+  const activity = useActivity();
   const [navOpen, setNavOpen] = useState(false);
   const [view, setView] = useState<View>(() => (localStorage.getItem("view") as View) || "list");
   const [sort, setSort] = useState<{ by: SortBy; dir: SortDir }>({ by: "name", dir: "asc" });
   const [filter, setFilter] = useState("");
-  const [selected, setSelected] = useState<string | null>(null);
+  /** Keyboard cursor and range anchor. */
+  const [cursor, setCursor] = useState<string | null>(null);
+  const [picked, setPicked] = useState<Set<string>>(() => new Set());
   const [details, setDetails] = useState<FileItem | null>(null);
-  const [menu, setMenu] = useState<{ item: FileItem; x: number; y: number } | null>(null);
+  const [menu, setMenu] = useState<{ items: FileItem[]; x: number; y: number } | null>(null);
+  const [newMenu, setNewMenu] = useState(false);
   const [viewing, setViewing] = useState<string | null>(null);
+  const [dialog, setDialog] = useState<Dialog | null>(null);
+  const [search, setSearch] = useState<{ query: string; id: string; root: string } | null>(null);
+  const [dragging, setDragging] = useState(false);
+  const [recents, pushRecent] = useRecents();
   const filterRef = useRef<HTMLInputElement>(null);
+  const fileInput = useRef<HTMLInputElement>(null);
 
   useEffect(() => localStorage.setItem("view", view), [view]);
   useEffect(() => {
     setFilter("");
-    setSelected(null);
+    setCursor(null);
+    setPicked(new Set());
     setDetails(null);
     setNavOpen(false);
     setViewing(null);
+    setSearch((s) => {
+      if (s) void endpoints.searchClear(s.id).catch(() => undefined);
+      return null;
+    });
   }, [path]);
 
   const shares = useQuery({ queryKey: ["shares"], queryFn: endpoints.shares });
+  const favs = useQuery({ queryKey: ["favourites"], queryFn: endpoints.favourites, staleTime: 60_000 });
   const listing = useInfiniteQuery({
     queryKey: ["list", path, sort.by, sort.dir],
-    enabled: path !== null,
+    enabled: path !== null && !search,
     initialPageParam: 0,
     queryFn: ({ pageParam }) => endpoints.list({ path: path!, offset: pageParam, limit: PAGE, sortBy: sort.by, sortDir: sort.dir }),
     getNextPageParam: (last) => (last.offset + last.items.length < last.total ? last.offset + last.items.length : undefined),
   });
+  const results = useQuery({
+    queryKey: ["search", search?.id],
+    enabled: Boolean(search),
+    queryFn: () => endpoints.searchList(search!.id),
+    refetchInterval: (q) => (q.state.data?.finished ? false : 1000),
+    staleTime: Infinity,
+  });
 
   const allItems: FileItem[] = useMemo(() => {
+    if (search) return results.data?.items ?? [];
     if (path === null) return shares.data?.items ?? [];
     return listing.data?.pages.flatMap((p) => p.items) ?? [];
-  }, [path, shares.data, listing.data]);
+  }, [path, shares.data, listing.data, search, results.data]);
 
   const items = useMemo(() => {
-    const f = filter.trim().toLowerCase();
+    const f = search ? "" : filter.trim().toLowerCase();
     return f ? allItems.filter((i) => i.name.toLowerCase().includes(f)) : allItems;
-  }, [allItems, filter]);
+  }, [allItems, filter, search]);
 
-  const total = path === null ? shares.data?.total : listing.data?.pages[0]?.total;
-  const loading = path === null ? shares.isLoading : listing.isLoading;
-  const error = (path === null ? shares.error : listing.error) as ApiError | null;
+  const total = search ? results.data?.total : path === null ? shares.data?.total : listing.data?.pages[0]?.total;
+  const loading = search ? results.isLoading : path === null ? shares.isLoading : listing.isLoading;
+  const error = (search ? results.error : path === null ? shares.error : listing.error) as ApiError | null;
+  const selection = useMemo(() => items.filter((i) => picked.has(i.path)), [items, picked]);
+  const favPaths = useMemo(() => new Set(favs.data?.items.map((f) => f.path)), [favs.data]);
+  const atRoot = path === null && !search;
 
   const viewable = useMemo(() => items.filter((i) => mediaKind(i.name, i.isDir)), [items]);
 
   const open = useCallback(
     (item: FileItem) => {
-      if (item.isDir) navigate(routeForPath(item.path));
-      else if (mediaKind(item.name, item.isDir)) setViewing(item.path);
+      if (item.isDir) return navigate(routeForPath(item.path));
+      pushRecent(item);
+      if (mediaKind(item.name, item.isDir)) setViewing(item.path);
       else download(item);
     },
-    [navigate],
+    [navigate, pushRecent],
   );
 
-  // Keyboard: arrows move, Enter opens, Backspace goes up, "/" filters, "i" details.
+  const select = useCallback(
+    (p: string, mods: { toggle?: boolean; range?: boolean } = {}) => {
+      if (mods.range && cursor) {
+        const a = items.findIndex((i) => i.path === cursor);
+        const b = items.findIndex((i) => i.path === p);
+        if (a >= 0 && b >= 0) {
+          const [lo, hi] = a < b ? [a, b] : [b, a];
+          setPicked(new Set(items.slice(lo, hi + 1).map((i) => i.path)));
+          return;
+        }
+      }
+      setCursor(p);
+      if (mods.toggle) {
+        setPicked((prev) => {
+          const next = new Set(prev);
+          if (next.has(p)) next.delete(p);
+          else next.add(p);
+          return next;
+        });
+      } else setPicked(new Set([p]));
+    },
+    [cursor, items],
+  );
+  const clearSelection = () => (setPicked(new Set()), setCursor(null));
+
+  // --- Actions ----------------------------------------------------------------
+  const refreshList = () => qc.invalidateQueries({ queryKey: ["list"] });
+  const downloadItems = (list: FileItem[]) => {
+    if (list.length === 1 && !list[0]!.isDir) return download(list[0]!);
+    navigateTo(endpoints.archiveUrl(list.map((i) => i.path)));
+  };
+  const toggleFavourite = async (item: FileItem) => {
+    if (favPaths.has(item.path)) await endpoints.removeFavourite(item.path);
+    else await endpoints.addFavourite(item.path, item.isDir);
+    void qc.invalidateQueries({ queryKey: ["favourites"] });
+  };
+  const doDelete = (list: FileItem[]) =>
+    void activity.runTask("delete", list.length === 1 ? `Delete ${list[0]!.name}` : `Delete ${list.length} items`, () => endpoints.remove(list.map((i) => i.path))).then(
+      (ok) => ok && setPicked(new Set()),
+    );
+  const doTransfer = (mode: "copy" | "move", list: FileItem[], dest: string) => {
+    const what = list.length === 1 ? list[0]!.name : `${list.length} items`;
+    void activity.runTask(mode, `${mode === "copy" ? "Copy" : "Move"} ${what} to ${dest.slice(dest.lastIndexOf("/") + 1)}`, () =>
+      endpoints.transfer({ paths: list.map((i) => i.path), dest, mode }),
+    );
+  };
+  const startUpload = (files: FileList | File[] | null) => {
+    if (!path || !files || !files.length) return;
+    activity.upload(path, Array.from(files));
+  };
+  const runSearch = async () => {
+    const q = filter.trim();
+    if (!path || !q) return;
+    if (search) void endpoints.searchClear(search.id).catch(() => undefined);
+    try {
+      const { searchId } = await endpoints.searchStart(path, q);
+      clearSelection();
+      setSearch({ query: q, id: searchId, root: path });
+    } catch (e) {
+      setDialog({ type: "error", message: (e as ApiError).message });
+    }
+  };
+  const endSearch = () => {
+    if (search) void endpoints.searchClear(search.id).catch(() => undefined);
+    setSearch(null);
+    setFilter("");
+    clearSelection();
+  };
+
+  // Keyboard: arrows move, Enter opens, Backspace goes up, "/" filters, "i" details,
+  // Delete deletes, F2 renames, Ctrl/Cmd+A selects all.
   useEffect(() => {
     function onKey(e: KeyboardEvent) {
-      if (viewing) return;
+      if (viewing || dialog) return;
       const target = e.target as HTMLElement;
       const typing = target.tagName === "INPUT" || target.tagName === "TEXTAREA";
       if (e.key === "Escape") {
         setMenu(null);
+        setNewMenu(false);
         if (typing) (target as HTMLInputElement).blur();
-        else setSelected(null);
+        else clearSelection();
         return;
       }
       if (typing) return;
@@ -92,40 +195,72 @@ export function BrowserPage() {
         filterRef.current?.focus();
         return;
       }
-      const idx = items.findIndex((i) => i.path === selected);
-      if (e.key === "ArrowDown" || e.key === "ArrowUp" || e.key === "ArrowRight" || e.key === "ArrowLeft") {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "a") {
+        e.preventDefault();
+        setPicked(new Set(items.map((i) => i.path)));
+        return;
+      }
+      const idx = items.findIndex((i) => i.path === cursor);
+      if (["ArrowDown", "ArrowUp", "ArrowRight", "ArrowLeft"].includes(e.key)) {
         if (!items.length) return;
         e.preventDefault();
         const step = e.key === "ArrowDown" || e.key === "ArrowRight" ? 1 : -1;
         const next = items[Math.max(0, Math.min(items.length - 1, idx === -1 ? 0 : idx + step))]!;
-        setSelected(next.path);
+        if (e.shiftKey) setPicked((p) => new Set([...p, next.path]));
+        else setPicked(new Set([next.path]));
+        setCursor(next.path);
         document.getElementById(rowId(next.path))?.scrollIntoView({ block: "nearest" });
       } else if (e.key === "Enter" && idx >= 0) {
         open(items[idx]!);
-      } else if (e.key === "Backspace" && path) {
+      } else if (e.key === "Backspace" && path && !search) {
         e.preventDefault();
         const parent = path.slice(0, path.lastIndexOf("/"));
         navigate(parent ? routeForPath(parent) : "/browse");
       } else if (e.key === "i" && idx >= 0) {
         setDetails(items[idx]!);
+      } else if ((e.key === "Delete" || (e.key === "Backspace" && e.metaKey)) && selection.length && !atRoot) {
+        e.preventDefault();
+        setDialog({ type: "delete", items: selection });
+      } else if (e.key === "F2" && selection.length === 1 && !atRoot) {
+        e.preventDefault();
+        setDialog({ type: "rename", item: selection[0]! });
       }
     }
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [items, selected, open, path, navigate, viewing]);
+  }, [items, cursor, open, path, navigate, viewing, dialog, selection, atRoot, search]);
 
   useEffect(() => {
-    if (!menu) return;
-    const close = () => setMenu(null);
+    if (!menu && !newMenu) return;
+    const close = () => (setMenu(null), setNewMenu(false));
     window.addEventListener("click", close);
     window.addEventListener("scroll", close, true);
     return () => {
       window.removeEventListener("click", close);
       window.removeEventListener("scroll", close, true);
     };
-  }, [menu]);
+  }, [menu, newMenu]);
 
-  const currentShare = path?.split("/")[1];
+  const showMenu = (item: FileItem, x: number, y: number) => {
+    // Right-clicking inside a multi-selection acts on the whole selection.
+    if (picked.has(item.path) && picked.size > 1) setMenu({ items: selection, x, y });
+    else {
+      select(item.path);
+      setMenu({ items: [item], x, y });
+    }
+  };
+
+  const currentShare = (search?.root ?? path)?.split("/")[1];
+  const canWrite = path !== null && !search;
+  const handlers: ItemHandlers = {
+    items,
+    isSelected: (p) => picked.has(p),
+    onSelect: (p, e) => select(p, { toggle: e.ctrlKey || e.metaKey, range: e.shiftKey }),
+    onToggle: (p) => select(p, { toggle: true }),
+    onOpen: open,
+    onMenu: showMenu,
+    showPath: Boolean(search),
+  };
 
   return (
     <div className="flex h-full">
@@ -146,10 +281,7 @@ export function BrowserPage() {
           </IconButton>
         </div>
         <nav className="flex-1 overflow-y-auto px-2 pb-4">
-          <Link
-            to="/browse"
-            className={`flex h-9 items-center gap-2.5 rounded-lg px-2.5 text-[13.5px] ${path === null ? "bg-accent-soft font-medium text-ink" : "text-ink-2 hover:bg-surface-2 hover:text-ink"}`}
-          >
+          <Link to="/browse" className={navCls(path === null && !search)}>
             <HardDrive size={16} strokeWidth={1.75} aria-hidden /> All folders
           </Link>
           <p className="mb-1 mt-5 px-2.5 text-xs font-medium text-ink-3">Shared folders</p>
@@ -161,42 +293,103 @@ export function BrowserPage() {
             </div>
           )}
           {shares.data?.items.map((s) => (
-            <Link
-              key={s.path}
-              to={routeForPath(s.path)}
-              className={`flex h-9 items-center gap-2.5 rounded-lg px-2.5 text-[13.5px] ${
-                currentShare === s.name ? "bg-accent-soft font-medium text-ink" : "text-ink-2 hover:bg-surface-2 hover:text-ink"
-              }`}
-            >
+            <Link key={s.path} to={routeForPath(s.path)} className={navCls(currentShare === s.name)}>
               <FileIcon name={s.name} isDir size="sm" />
               <span className="truncate">{s.name}</span>
             </Link>
           ))}
           {shares.data && shares.data.items.length === 0 && <p className="px-2.5 text-[13px] text-ink-3">Your account can't see any shared folders.</p>}
+
+          {Boolean(favs.data?.items.length) && (
+            <>
+              <p className="mb-1 mt-5 px-2.5 text-xs font-medium text-ink-3">Favourites</p>
+              {favs.data!.items.map((f) => (
+                <button
+                  key={f.path}
+                  className={`${navCls(f.isDir && path === f.path)} w-full`}
+                  title={f.path}
+                  onClick={() => (f.isDir ? navigate(routeForPath(f.path)) : open({ name: f.name, path: f.path, isDir: false }))}
+                >
+                  <Star size={15} strokeWidth={1.75} className="shrink-0 text-accent" aria-hidden />
+                  <span className="truncate">{f.name}</span>
+                </button>
+              ))}
+            </>
+          )}
+          {recents.length > 0 && (
+            <>
+              <p className="mb-1 mt-5 px-2.5 text-xs font-medium text-ink-3">Recently opened</p>
+              {recents.slice(0, 6).map((r) => (
+                <button key={r.path} className={`${navCls(false)} w-full`} title={r.path} onClick={() => open(r)}>
+                  <Clock size={15} strokeWidth={1.75} className="shrink-0 text-ink-3" aria-hidden />
+                  <span className="truncate">{r.name}</span>
+                </button>
+              ))}
+            </>
+          )}
         </nav>
         <UserFooter />
       </aside>
 
       {/* Main */}
       <div className="flex min-w-0 flex-1 flex-col">
-        <header className="flex h-14 shrink-0 items-center gap-2 border-b border-line bg-surface/80 px-3 backdrop-blur md:px-5">
+        <header className="relative z-20 flex h-14 shrink-0 items-center gap-2 border-b border-line bg-surface/80 px-3 backdrop-blur md:px-5">
           <IconButton label="Open menu" className="md:hidden" onClick={() => setNavOpen(true)}>
             <Menu size={18} />
           </IconButton>
-          <Breadcrumbs path={path} />
+          {search ? (
+            <div className="flex min-w-0 items-center gap-2 text-[13.5px]">
+              <span className="truncate">
+                Results for <span className="font-medium">“{search.query}”</span> in {search.root}
+              </span>
+              <Button size="sm" variant="ghost" onClick={endSearch}>
+                <X size={14} /> Close search
+              </Button>
+            </div>
+          ) : (
+            <Breadcrumbs path={path} />
+          )}
           <div className="ml-auto flex items-center gap-1.5">
-            <label className="relative hidden sm:block">
-              <span className="sr-only">Filter this folder</span>
-              <Search size={15} className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-ink-3" aria-hidden />
-              <input
-                ref={filterRef}
-                value={filter}
-                onChange={(e) => setFilter(e.target.value)}
-                placeholder="Filter this folder"
-                className="h-8 w-56 rounded-lg border border-line bg-surface-2 pl-8 pr-8 text-[13px] text-ink placeholder:text-ink-3 focus:border-accent focus:bg-surface focus:outline-none lg:w-64"
-              />
-              <kbd className="pointer-events-none absolute right-2 top-1/2 -translate-y-1/2 rounded border border-line px-1 text-[11px] text-ink-3">/</kbd>
-            </label>
+            {path !== null && (
+              <form
+                className="relative hidden sm:block"
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  void runSearch();
+                }}
+              >
+                <label>
+                  <span className="sr-only">Filter this folder, or press Enter to search inside it</span>
+                  <Search size={15} className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-ink-3" aria-hidden />
+                  <input
+                    ref={filterRef}
+                    value={filter}
+                    onChange={(e) => setFilter(e.target.value)}
+                    placeholder="Filter, or Enter to search"
+                    className="h-8 w-56 rounded-lg border border-line bg-surface-2 pl-8 pr-8 text-[13px] text-ink placeholder:text-ink-3 focus:border-accent focus:bg-surface focus:outline-none lg:w-64"
+                  />
+                </label>
+                <kbd className="pointer-events-none absolute right-2 top-1/2 -translate-y-1/2 rounded border border-line px-1 text-[11px] text-ink-3">/</kbd>
+              </form>
+            )}
+            {canWrite && (
+              <div className="relative">
+                <Button size="sm" variant="primary" onClick={(e) => (e.stopPropagation(), setNewMenu((v) => !v))} aria-haspopup="menu" aria-expanded={newMenu}>
+                  <Plus size={15} /> <span className="hidden sm:inline">New</span>
+                </Button>
+                {newMenu && (
+                  <div role="menu" className="absolute right-0 top-10 z-50 w-48 rounded-xl border border-line bg-surface p-1 shadow-pop">
+                    <button role="menuitem" className={MENU_BTN} onClick={() => setDialog({ type: "newFolder" })} autoFocus>
+                      <FolderPlus size={15} /> New folder
+                    </button>
+                    <button role="menuitem" className={MENU_BTN} onClick={() => fileInput.current?.click()}>
+                      <Upload size={15} /> Upload files
+                    </button>
+                  </div>
+                )}
+                <input ref={fileInput} type="file" multiple hidden onChange={(e) => (startUpload(e.target.files), (e.target.value = ""))} />
+              </div>
+            )}
             <div className="flex rounded-lg border border-line p-0.5" role="group" aria-label="View">
               <IconButton label="List view" active={view === "list"} onClick={() => setView("list")} className="h-7 w-7">
                 <List size={16} />
@@ -205,47 +398,76 @@ export function BrowserPage() {
                 <LayoutGrid size={15} />
               </IconButton>
             </div>
-            <IconButton label="Refresh" onClick={() => (path === null ? shares.refetch() : listing.refetch())}>
-              <RefreshCw size={15} className={listing.isFetching || shares.isFetching ? "animate-spin" : ""} />
+            <IconButton label="Refresh" onClick={() => (search ? results.refetch() : path === null ? shares.refetch() : listing.refetch())}>
+              <RefreshCw size={15} className={listing.isFetching || shares.isFetching || (search && !results.data?.finished) ? "animate-spin" : ""} />
             </IconButton>
           </div>
         </header>
 
+        {selection.length > 0 && (
+          <SelectionBar
+            count={selection.length}
+            readOnly={atRoot}
+            onClear={clearSelection}
+            onDownload={() => downloadItems(selection)}
+            onCopy={() => setDialog({ type: "transfer", mode: "copy", items: selection })}
+            onMove={() => setDialog({ type: "transfer", mode: "move", items: selection })}
+            onRename={selection.length === 1 ? () => setDialog({ type: "rename", item: selection[0]! }) : undefined}
+            onDelete={() => setDialog({ type: "delete", items: selection })}
+          />
+        )}
+
         <div className="flex min-h-0 flex-1">
-          <main className="min-w-0 flex-1 overflow-y-auto" onClick={() => setSelected(null)}>
+          <main
+            className="relative min-w-0 flex-1 overflow-y-auto"
+            onClick={clearSelection}
+            onDragOver={(e) => {
+              if (!canWrite || !e.dataTransfer.types.includes("Files")) return;
+              e.preventDefault();
+              setDragging(true);
+            }}
+            onDragLeave={(e) => e.currentTarget === e.target && setDragging(false)}
+            onDrop={(e) => {
+              if (!canWrite) return;
+              e.preventDefault();
+              setDragging(false);
+              startUpload(e.dataTransfer.files);
+            }}
+          >
+            {dragging && (
+              <div className="pointer-events-none absolute inset-3 z-20 flex items-center justify-center rounded-2xl border-2 border-dashed border-accent bg-accent-soft/80">
+                <p className="flex items-center gap-2 text-sm font-medium text-ink">
+                  <Upload size={18} /> Drop to upload to {path?.slice(path.lastIndexOf("/") + 1)}
+                </p>
+              </div>
+            )}
             {error ? (
-              <ErrorState error={error} onRetry={() => (path === null ? shares.refetch() : listing.refetch())} />
+              <ErrorState error={error} onRetry={() => (search ? results.refetch() : path === null ? shares.refetch() : listing.refetch())} />
             ) : loading ? (
               <LoadingState view={view} />
             ) : items.length === 0 ? (
-              <EmptyState filtered={Boolean(filter)} root={path === null} />
+              search ? (
+                results.data?.finished ? (
+                  <EmptyState kind="search" />
+                ) : (
+                  <LoadingState view={view} />
+                )
+              ) : (
+                <EmptyState kind={filter ? "filtered" : path === null ? "root" : "empty"} />
+              )
             ) : view === "list" ? (
               <FileTable
-                items={items}
-                selected={selected}
+                {...handlers}
                 sort={sort}
-                sortable={path !== null}
+                sortable={path !== null && !search}
                 onSort={(by) => setSort((s) => ({ by, dir: s.by === by && s.dir === "asc" ? "desc" : "asc" }))}
-                onSelect={setSelected}
-                onOpen={open}
-                onMenu={(item, x, y) => {
-                  setSelected(item.path);
-                  setMenu({ item, x, y });
-                }}
+                allSelected={items.length > 0 && selection.length === items.length}
+                onSelectAll={(on) => setPicked(on ? new Set(items.map((i) => i.path)) : new Set())}
               />
             ) : (
-              <FileGrid
-                items={items}
-                selected={selected}
-                onSelect={setSelected}
-                onOpen={open}
-                onMenu={(item, x, y) => {
-                  setSelected(item.path);
-                  setMenu({ item, x, y });
-                }}
-              />
+              <FileGrid {...handlers} />
             )}
-            {path !== null && listing.hasNextPage && !filter && (
+            {path !== null && !search && listing.hasNextPage && !filter && (
               <div className="flex justify-center py-6">
                 <Button onClick={(e) => (e.stopPropagation(), listing.fetchNextPage())} loading={listing.isFetchingNextPage}>
                   Load more
@@ -254,12 +476,16 @@ export function BrowserPage() {
             )}
             {total !== undefined && !error && !loading && (
               <p className="tabular px-5 pb-6 pt-2 text-xs text-ink-3">
-                {filter ? `${items.length} of ${allItems.length} shown` : `${total} ${total === 1 ? "item" : "items"}`}
-                {path !== null && allItems.length < (total ?? 0) && !filter ? `, ${allItems.length} loaded` : ""}
+                {search
+                  ? `${total} ${total === 1 ? "match" : "matches"}${results.data?.finished ? "" : ", still searching"}`
+                  : filter
+                    ? `${items.length} of ${allItems.length} shown. Press Enter to search subfolders too.`
+                    : `${total} ${total === 1 ? "item" : "items"}`}
+                {path !== null && !search && allItems.length < (total ?? 0) && !filter ? `, ${allItems.length} loaded` : ""}
               </p>
             )}
           </main>
-          {details && <DetailsPanel item={details} onClose={() => setDetails(null)} />}
+          {details && <DetailsPanel item={details} favourite={favPaths.has(details.path)} onFavourite={() => void toggleFavourite(details)} onClose={() => setDetails(null)} />}
         </div>
       </div>
 
@@ -267,13 +493,177 @@ export function BrowserPage() {
         <ContextMenu
           x={menu.x}
           y={menu.y}
-          item={menu.item}
-          onOpen={() => open(menu.item)}
-          onDownload={() => download(menu.item)}
-          onDetails={() => setDetails(menu.item)}
+          items={menu.items}
+          readOnly={atRoot}
+          favourite={menu.items.length === 1 && favPaths.has(menu.items[0]!.path)}
+          onOpen={() => open(menu.items[0]!)}
+          onDownload={() => downloadItems(menu.items)}
+          onDetails={() => setDetails(menu.items[0]!)}
+          onRename={() => setDialog({ type: "rename", item: menu.items[0]! })}
+          onCopy={() => setDialog({ type: "transfer", mode: "copy", items: menu.items })}
+          onMove={() => setDialog({ type: "transfer", mode: "move", items: menu.items })}
+          onDelete={() => setDialog({ type: "delete", items: menu.items })}
+          onFavourite={() => void toggleFavourite(menu.items[0]!)}
+          onShowInFolder={search ? () => navigate(routeForPath(parentOf(menu.items[0]!.path))) : undefined}
         />
       )}
+
+      {dialog?.type === "newFolder" && path && (
+        <NameDialog
+          title="New folder"
+          label={`Name for the new folder in ${path.slice(path.lastIndexOf("/") + 1)}`}
+          action="Create folder"
+          onClose={() => setDialog(null)}
+          onSubmit={async (name) => {
+            await endpoints.createFolder(path, name);
+            await refreshList();
+          }}
+        />
+      )}
+      {dialog?.type === "rename" && (
+        <NameDialog
+          title={`Rename ${dialog.item.isDir ? "folder" : "file"}`}
+          label="New name"
+          initial={dialog.item.name}
+          action="Rename"
+          onClose={() => setDialog(null)}
+          onSubmit={async (name) => {
+            await endpoints.rename(dialog.item.path, name);
+            clearSelection();
+            await refreshList();
+            if (search) void results.refetch();
+            if (favPaths.has(dialog.item.path)) {
+              await endpoints.removeFavourite(dialog.item.path);
+              await endpoints.addFavourite(parentOf(dialog.item.path) + "/" + name, dialog.item.isDir);
+              void qc.invalidateQueries({ queryKey: ["favourites"] });
+            }
+          }}
+        />
+      )}
+      {dialog?.type === "delete" && (
+        <ConfirmDialog
+          title={dialog.items.length === 1 ? `Delete ${dialog.items[0]!.isDir ? "folder" : "file"}?` : `Delete ${dialog.items.length} items?`}
+          action="Delete"
+          danger
+          onConfirm={() => doDelete(dialog.items)}
+          onClose={() => setDialog(null)}
+        >
+          {dialog.items.length === 1 ? (
+            <p>
+              <span className="font-medium text-ink">{dialog.items[0]!.name}</span>
+              {dialog.items[0]!.isDir ? " and everything inside it" : ""} will be deleted from your NAS.
+            </p>
+          ) : (
+            <p>{dialog.items.length} items, including everything inside any folders, will be deleted from your NAS.</p>
+          )}
+          <p className="mt-2">If the shared folder has a Recycle Bin enabled in DSM, deleted items can be restored from there.</p>
+        </ConfirmDialog>
+      )}
+      {dialog?.type === "transfer" && (
+        <FolderPicker
+          title={`${dialog.mode === "copy" ? "Copy" : "Move"} ${dialog.items.length === 1 ? dialog.items[0]!.name : `${dialog.items.length} items`} to…`}
+          action={dialog.mode === "copy" ? "Copy here" : "Move here"}
+          start={search ? search.root : path}
+          exclude={dialog.items.filter((i) => i.isDir).map((i) => i.path)}
+          onPick={(dest) => doTransfer(dialog.mode, dialog.items, dest)}
+          onClose={() => setDialog(null)}
+        />
+      )}
+      {dialog?.type === "error" && (
+        <ConfirmDialog title="That didn't work" action="OK" onConfirm={() => undefined} onClose={() => setDialog(null)}>
+          {dialog.message}
+        </ConfirmDialog>
+      )}
+
       {viewing && viewable.length > 0 && <Viewer items={viewable} startPath={viewing} onClose={() => setViewing(null)} />}
+      <ActivityPanel />
+    </div>
+  );
+}
+
+type Dialog =
+  | { type: "newFolder" }
+  | { type: "rename"; item: FileItem }
+  | { type: "delete"; items: FileItem[] }
+  | { type: "transfer"; mode: "copy" | "move"; items: FileItem[] }
+  | { type: "error"; message: string };
+
+const MENU_BTN = "flex w-full items-center gap-2.5 rounded-md px-2.5 py-1.5 text-left text-[13px] text-ink hover:bg-surface-2 disabled:opacity-40";
+const navCls = (active: boolean) =>
+  `flex h-9 items-center gap-2.5 rounded-lg px-2.5 text-left text-[13.5px] ${active ? "bg-accent-soft font-medium text-ink" : "text-ink-2 hover:bg-surface-2 hover:text-ink"}`;
+const parentOf = (p: string) => p.slice(0, p.lastIndexOf("/"));
+
+/** Recently opened files, kept in this browser only. */
+function useRecents(): [FileItem[], (i: FileItem) => void] {
+  const { username } = useAuth();
+  const key = `recent:${username ?? ""}`;
+  const [list, setList] = useState<FileItem[]>(() => {
+    try {
+      return (JSON.parse(localStorage.getItem(key) ?? "[]") as FileItem[]).slice(0, 12);
+    } catch {
+      return [];
+    }
+  });
+  const push = useCallback(
+    (i: FileItem) =>
+      setList((l) => {
+        const next = [{ name: i.name, path: i.path, isDir: false, modifiedAt: i.modifiedAt }, ...l.filter((x) => x.path !== i.path)].slice(0, 12);
+        localStorage.setItem(key, JSON.stringify(next));
+        return next;
+      }),
+    [key],
+  );
+  return [list, push];
+}
+
+function navigateTo(url: string) {
+  const a = document.createElement("a");
+  a.href = url;
+  a.rel = "noopener";
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+}
+
+function SelectionBar(p: {
+  count: number;
+  readOnly: boolean;
+  onClear: () => void;
+  onDownload: () => void;
+  onCopy: () => void;
+  onMove: () => void;
+  onRename?: () => void;
+  onDelete: () => void;
+}) {
+  return (
+    <div className="flex h-11 shrink-0 items-center gap-1 overflow-x-auto border-b border-line bg-accent-soft/60 px-3 md:px-5" role="toolbar" aria-label="Selection actions">
+      <IconButton label="Clear selection" onClick={p.onClear} className="h-7 w-7">
+        <X size={15} />
+      </IconButton>
+      <p className="tabular mr-2 shrink-0 text-[13px] font-medium" aria-live="polite">
+        {p.count} selected
+      </p>
+      <Button size="sm" variant="ghost" onClick={p.onDownload}>
+        <Download size={15} /> <span className="hidden sm:inline">Download</span>
+      </Button>
+      {!p.readOnly && (
+        <>
+          <Button size="sm" variant="ghost" onClick={p.onCopy}>
+            <Copy size={15} /> <span className="hidden sm:inline">Copy to</span>
+          </Button>
+          <Button size="sm" variant="ghost" onClick={p.onMove}>
+            <FolderInput size={15} /> <span className="hidden sm:inline">Move to</span>
+          </Button>
+          {p.onRename && (
+            <Button size="sm" variant="ghost" onClick={p.onRename}>
+              <Pencil size={15} /> <span className="hidden sm:inline">Rename</span>
+            </Button>
+          )}
+          <Button size="sm" variant="ghost" onClick={p.onDelete} className="text-danger hover:text-danger">
+            <Trash2 size={15} /> <span className="hidden sm:inline">Delete</span>
+          </Button>
+        </>
+      )}
     </div>
   );
 }
@@ -323,13 +713,32 @@ function Breadcrumbs({ path }: { path: string | null }) {
 
 interface ItemHandlers {
   items: FileItem[];
-  selected: string | null;
-  onSelect: (p: string) => void;
+  isSelected: (p: string) => boolean;
+  onSelect: (p: string, e: React.MouseEvent) => void;
+  onToggle: (p: string) => void;
   onOpen: (i: FileItem) => void;
   onMenu: (i: FileItem, x: number, y: number) => void;
+  /** Search results: show where each item lives. */
+  showPath?: boolean;
 }
 
-function FileTable({ items, selected, onSelect, onOpen, onMenu, sort, onSort, sortable }: ItemHandlers & { sort: { by: SortBy; dir: SortDir }; onSort: (b: SortBy) => void; sortable: boolean }) {
+function Check({ checked, label, onChange, className = "" }: { checked: boolean; label: string; onChange: () => void; className?: string }) {
+  return (
+    <input
+      type="checkbox"
+      checked={checked}
+      aria-label={label}
+      onChange={onChange}
+      onClick={(e) => e.stopPropagation()}
+      onDoubleClick={(e) => e.stopPropagation()}
+      className={`h-4 w-4 shrink-0 cursor-pointer rounded border-line accent-[var(--accent)] ${className}`}
+    />
+  );
+}
+
+function FileTable({
+  items, isSelected, onSelect, onToggle, onOpen, onMenu, showPath, sort, onSort, sortable, allSelected, onSelectAll,
+}: ItemHandlers & { sort: { by: SortBy; dir: SortDir }; onSort: (b: SortBy) => void; sortable: boolean; allSelected: boolean; onSelectAll: (on: boolean) => void }) {
   const Head = ({ by, label, className = "" }: { by: SortBy; label: string; className?: string }) => (
     <th scope="col" className={`h-9 px-3 font-medium ${className}`} aria-sort={sort.by === by ? (sort.dir === "asc" ? "ascending" : "descending") : "none"}>
       {sortable ? (
@@ -342,11 +751,15 @@ function FileTable({ items, selected, onSelect, onOpen, onMenu, sort, onSort, so
       )}
     </th>
   );
+  const any = items.some((i) => isSelected(i.path));
   return (
     <table className="w-full table-fixed border-separate border-spacing-0 text-[13.5px]">
       <thead className="sticky top-0 z-10 bg-bg/95 text-left text-xs text-ink-3 backdrop-blur">
         <tr className="[&>th]:border-b [&>th]:border-line">
-          <Head by="name" label="Name" className="pl-5" />
+          <th scope="col" className="h-9 w-10 pl-4">
+            <Check checked={allSelected} label="Select all" onChange={() => onSelectAll(!allSelected)} />
+          </th>
+          <Head by="name" label="Name" className="pl-1" />
           <Head by="mtime" label="Modified" className="hidden w-36 sm:table-cell" />
           <Head by="size" label="Size" className="hidden w-28 text-right md:table-cell" />
           <Head by="type" label="Kind" className="hidden w-36 lg:table-cell" />
@@ -354,7 +767,7 @@ function FileTable({ items, selected, onSelect, onOpen, onMenu, sort, onSort, so
       </thead>
       <tbody>
         {items.map((item) => {
-          const sel = item.path === selected;
+          const sel = isSelected(item.path);
           return (
             <tr
               key={item.path}
@@ -362,18 +775,29 @@ function FileTable({ items, selected, onSelect, onOpen, onMenu, sort, onSort, so
               aria-selected={sel}
               tabIndex={-1}
               className={`group cursor-default select-none ${sel ? "bg-accent-soft" : "hover:bg-surface-2/70"}`}
-              onClick={(e) => (e.stopPropagation(), onSelect(item.path))}
+              onClick={(e) => (e.stopPropagation(), onSelect(item.path, e))}
               onDoubleClick={() => onOpen(item)}
-              onContextMenu={(e) => (e.preventDefault(), onMenu(item, e.clientX, e.clientY))}
+              onContextMenu={(e) => (e.preventDefault(), e.stopPropagation(), onMenu(item, e.clientX, e.clientY))}
             >
-              <td className="border-b border-line py-1.5 pl-5 pr-3">
+              <td className="border-b border-line py-1.5 pl-4">
+                <Check
+                  checked={sel}
+                  label={`Select ${item.name}`}
+                  onChange={() => onToggle(item.path)}
+                  className={sel || any ? "" : "opacity-0 focus:opacity-100 group-hover:opacity-100 max-sm:opacity-100"}
+                />
+              </td>
+              <td className="border-b border-line py-1.5 pl-1 pr-3">
                 <span className="flex min-w-0 items-center gap-3">
                   <ListThumb item={item} />
-                  <span className="truncate text-ink" title={item.name}>
-                    {item.name}
+                  <span className="min-w-0">
+                    <span className="block truncate text-ink" title={item.name}>
+                      {item.name}
+                    </span>
+                    {showPath && <span className="block truncate text-xs text-ink-3">{item.path.slice(0, item.path.lastIndexOf("/"))}</span>}
                   </span>
                   <button
-                    className="ml-auto shrink-0 rounded-md p-1 text-ink-3 hover:bg-surface hover:text-ink sm:hidden"
+                    className="ml-auto shrink-0 rounded-md p-1 text-ink-3 hover:bg-surface hover:text-ink sm:opacity-0 sm:group-hover:opacity-100 sm:focus:opacity-100"
                     aria-label={`Actions for ${item.name}`}
                     onClick={(e) => {
                       e.stopPropagation();
@@ -396,30 +820,39 @@ function FileTable({ items, selected, onSelect, onOpen, onMenu, sort, onSort, so
   );
 }
 
-function FileGrid({ items, selected, onSelect, onOpen, onMenu }: ItemHandlers) {
+function FileGrid({ items, isSelected, onSelect, onToggle, onOpen, onMenu, showPath }: ItemHandlers) {
+  const any = items.some((i) => isSelected(i.path));
   return (
-    <ul className="grid grid-cols-[repeat(auto-fill,minmax(150px,1fr))] gap-2 p-4 md:p-5" role="listbox" aria-label="Files">
+    <ul className="grid grid-cols-[repeat(auto-fill,minmax(150px,1fr))] gap-2 p-4 md:p-5" role="listbox" aria-label="Files" aria-multiselectable="true">
       {items.map((item) => {
-        const sel = item.path === selected;
+        const sel = isSelected(item.path);
         return (
           <li
             key={item.path}
             id={rowId(item.path)}
             role="option"
             aria-selected={sel}
-            className={`flex cursor-default select-none flex-col gap-2 rounded-xl border p-1.5 pb-2.5 ${
+            className={`group relative flex cursor-default select-none flex-col gap-2 rounded-xl border p-1.5 pb-2.5 ${
               sel ? "border-accent/40 bg-accent-soft" : "border-transparent hover:bg-surface-2/70"
             }`}
-            onClick={(e) => (e.stopPropagation(), onSelect(item.path))}
+            onClick={(e) => (e.stopPropagation(), onSelect(item.path, e))}
             onDoubleClick={() => onOpen(item)}
-            onContextMenu={(e) => (e.preventDefault(), onMenu(item, e.clientX, e.clientY))}
+            onContextMenu={(e) => (e.preventDefault(), e.stopPropagation(), onMenu(item, e.clientX, e.clientY))}
           >
+            <Check
+              checked={sel}
+              label={`Select ${item.name}`}
+              onChange={() => onToggle(item.path)}
+              className={`absolute left-3 top-3 z-10 ${sel || any ? "" : "opacity-0 focus:opacity-100 group-hover:opacity-100"}`}
+            />
             <GridThumb item={item} />
             <span className="px-1">
               <span className="line-clamp-2 break-words text-[13px] leading-snug text-ink" title={item.name}>
                 {item.name}
               </span>
-              <span className="tabular mt-0.5 block text-[11.5px] text-ink-3">{item.isDir ? formatDate(item.modifiedAt) : formatBytes(item.size)}</span>
+              <span className="tabular mt-0.5 block truncate text-[11.5px] text-ink-3">
+                {showPath ? item.path.slice(0, item.path.lastIndexOf("/")) : item.isDir ? formatDate(item.modifiedAt) : formatBytes(item.size)}
+              </span>
             </span>
           </li>
         );
@@ -428,32 +861,79 @@ function FileGrid({ items, selected, onSelect, onOpen, onMenu }: ItemHandlers) {
   );
 }
 
-function ContextMenu({ x, y, item, onOpen, onDownload, onDetails }: { x: number; y: number; item: FileItem; onOpen: () => void; onDownload: () => void; onDetails: () => void }) {
-  const left = Math.min(x, window.innerWidth - 210);
-  const top = Math.min(y, window.innerHeight - 150);
-  const btn = "flex w-full items-center gap-2.5 rounded-md px-2.5 py-1.5 text-left text-[13px] text-ink hover:bg-surface-2";
-  const media = mediaKind(item.name, item.isDir);
+function ContextMenu(p: {
+  x: number;
+  y: number;
+  items: FileItem[];
+  readOnly: boolean;
+  favourite: boolean;
+  onOpen: () => void;
+  onDownload: () => void;
+  onDetails: () => void;
+  onRename: () => void;
+  onCopy: () => void;
+  onMove: () => void;
+  onDelete: () => void;
+  onFavourite: () => void;
+  onShowInFolder?: () => void;
+}) {
+  const one = p.items.length === 1 ? p.items[0]! : null;
+  const left = Math.min(p.x, window.innerWidth - 220);
+  const top = Math.min(p.y, window.innerHeight - (p.readOnly ? 170 : 330));
+  const media = one ? mediaKind(one.name, one.isDir) : null;
+  const play = media === "video" || media === "audio";
   return (
-    <div role="menu" className="fixed z-50 w-52 rounded-xl border border-line bg-surface p-1 shadow-pop" style={{ left, top }}>
-      {(item.isDir || media) && (
-        <button role="menuitem" className={btn} onClick={onOpen} autoFocus>
-          {item.isDir ? <FolderOpen size={15} /> : media === "video" || media === "audio" ? <Play size={15} /> : <Eye size={15} />}
-          {item.isDir ? "Open" : media === "video" || media === "audio" ? "Play" : "View"}
+    <div role="menu" className="fixed z-50 w-52 rounded-xl border border-line bg-surface p-1 shadow-pop" style={{ left: Math.max(4, left), top: Math.max(4, top) }}>
+      {one && (one.isDir || media) && (
+        <button role="menuitem" className={MENU_BTN} onClick={p.onOpen} autoFocus>
+          {one.isDir ? <FolderOpen size={15} /> : play ? <Play size={15} /> : <Eye size={15} />}
+          {one.isDir ? "Open" : play ? "Play" : "View"}
         </button>
       )}
-      {!item.isDir && (
-        <button role="menuitem" className={btn} onClick={onDownload} autoFocus={!media}>
-          <Download size={15} /> Download
+      {p.onShowInFolder && (
+        <button role="menuitem" className={MENU_BTN} onClick={p.onShowInFolder}>
+          <FolderOpen size={15} /> Show in folder
         </button>
       )}
-      <button role="menuitem" className={btn} onClick={onDetails}>
-        <Info size={15} /> Properties
+      <button role="menuitem" className={MENU_BTN} onClick={p.onDownload} autoFocus={Boolean(one && !one.isDir && !media)}>
+        {one && !one.isDir ? <Download size={15} /> : <FileArchive size={15} />}
+        {one && !one.isDir ? "Download" : "Download as zip"}
       </button>
+      {!p.readOnly && (
+        <>
+          <div className="my-1 border-t border-line" />
+          {one && (
+            <button role="menuitem" className={MENU_BTN} onClick={p.onRename}>
+              <Pencil size={15} /> Rename
+            </button>
+          )}
+          <button role="menuitem" className={MENU_BTN} onClick={p.onCopy}>
+            <Copy size={15} /> Copy to…
+          </button>
+          <button role="menuitem" className={MENU_BTN} onClick={p.onMove}>
+            <FolderInput size={15} /> Move to…
+          </button>
+          <button role="menuitem" className={`${MENU_BTN} text-danger`} onClick={p.onDelete}>
+            <Trash2 size={15} /> Delete{p.items.length > 1 ? ` ${p.items.length} items` : ""}
+          </button>
+        </>
+      )}
+      {one && (
+        <>
+          <div className="my-1 border-t border-line" />
+          <button role="menuitem" className={MENU_BTN} onClick={p.onFavourite}>
+            {p.favourite ? <StarOff size={15} /> : <Star size={15} />} {p.favourite ? "Remove from favourites" : "Add to favourites"}
+          </button>
+          <button role="menuitem" className={MENU_BTN} onClick={p.onDetails}>
+            <Info size={15} /> Properties
+          </button>
+        </>
+      )}
     </div>
   );
 }
 
-function DetailsPanel({ item, onClose }: { item: FileItem; onClose: () => void }) {
+function DetailsPanel({ item, favourite, onFavourite, onClose }: { item: FileItem; favourite: boolean; onFavourite: () => void; onClose: () => void }) {
   const kind = fileKind(item.name, item.isDir);
   const rows: [string, string][] = [
     ["Kind", kind.label],
@@ -470,9 +950,14 @@ function DetailsPanel({ item, onClose }: { item: FileItem; onClose: () => void }
     <aside className="fixed inset-y-0 right-0 z-40 w-80 max-w-full overflow-y-auto border-l border-line bg-surface p-5 shadow-pop lg:static lg:shadow-none" aria-label="Properties">
       <div className="flex items-start justify-between">
         <FileIcon name={item.name} isDir={item.isDir} size="lg" />
-        <IconButton label="Close properties" onClick={onClose}>
-          <X size={17} />
-        </IconButton>
+        <div className="flex">
+          <IconButton label={favourite ? "Remove from favourites" : "Add to favourites"} onClick={onFavourite} active={favourite}>
+            <Star size={16} className={favourite ? "fill-current text-accent" : ""} />
+          </IconButton>
+          <IconButton label="Close properties" onClick={onClose}>
+            <X size={17} />
+          </IconButton>
+        </div>
       </div>
       <h2 className="mt-3 break-words text-base font-semibold leading-snug">{item.name}</h2>
       <dl className="mt-4 space-y-3 text-[13px]">
@@ -484,11 +969,9 @@ function DetailsPanel({ item, onClose }: { item: FileItem; onClose: () => void }
         ))}
       </dl>
       {item.access && <p className="mt-4 text-xs text-ink-3">Access is decided by DSM each time you act.</p>}
-      {!item.isDir && (
-        <Button className="mt-5 w-full" onClick={() => download(item)}>
-          <Download size={15} /> Download
-        </Button>
-      )}
+      <Button className="mt-5 w-full" onClick={() => (item.isDir ? navigateTo(endpoints.archiveUrl([item.path])) : download(item))}>
+        {item.isDir ? <FileArchive size={15} /> : <Download size={15} />} {item.isDir ? "Download as zip" : "Download"}
+      </Button>
     </aside>
   );
 }
@@ -517,20 +1000,20 @@ function LoadingState({ view }: { view: View }) {
   );
 }
 
-function EmptyState({ filtered, root }: { filtered: boolean; root: boolean }) {
+function EmptyState({ kind }: { kind: "filtered" | "root" | "empty" | "search" }) {
+  const copy = {
+    filtered: ["Nothing matches that filter", "The filter only checks names in this folder. Press Enter to search subfolders too."],
+    search: ["No matches", "Nothing in this folder or its subfolders has that in its name."],
+    root: ["No shared folders", "Your DSM account doesn't have access to any shared folders. Ask your NAS administrator to grant access."],
+    empty: ["This folder is empty", "Drop files here, or use New to upload or create a folder."],
+  }[kind];
   return (
     <div className="flex flex-col items-center px-6 py-24 text-center">
       <span className="mb-4 inline-flex h-14 w-14 items-center justify-center rounded-2xl bg-surface-2 text-ink-3">
-        {filtered ? <Search size={24} strokeWidth={1.5} /> : <FolderOpen size={26} strokeWidth={1.5} />}
+        {kind === "filtered" || kind === "search" ? <Search size={24} strokeWidth={1.5} /> : <FolderOpen size={26} strokeWidth={1.5} />}
       </span>
-      <p className="font-medium">{filtered ? "Nothing matches that filter" : root ? "No shared folders" : "This folder is empty"}</p>
-      <p className="mt-1 max-w-xs text-sm text-ink-2">
-        {filtered
-          ? "The filter only checks names in this folder."
-          : root
-            ? "Your DSM account doesn't have access to any shared folders. Ask your NAS administrator to grant access."
-            : "Files added to this folder on your NAS will appear here."}
-      </p>
+      <p className="font-medium">{copy[0]}</p>
+      <p className="mt-1 max-w-xs text-sm text-ink-2">{copy[1]}</p>
     </div>
   );
 }
@@ -558,6 +1041,7 @@ function ErrorState({ error, onRetry }: { error: ApiError; onRetry: () => void }
 
 function UserFooter() {
   const { username, signOut } = useAuth();
+  const activity = useActivity();
   const [theme, setTheme] = useTheme();
   const [busy, setBusy] = useState(false);
   const info = useQuery({ queryKey: ["info"], queryFn: endpoints.info, staleTime: 5 * 60_000 });
@@ -579,6 +1063,7 @@ function UserFooter() {
         <IconButton
           label="Sign out"
           onClick={async () => {
+            if (activity.busy && !window.confirm("Uploads or file operations are still running. Signing out will stop them. Sign out anyway?")) return;
             setBusy(true);
             await signOut();
           }}

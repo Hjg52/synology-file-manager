@@ -3,7 +3,7 @@ import { AppError } from "../errors.js";
 import type { Services } from "../app.js";
 import { DISCOVERED_APIS, SUPPORTED_VERSIONS } from "../synology/client.js";
 
-const VERSION = "0.1.0";
+const VERSION = "0.2.0";
 
 /**
  * Unauthenticated diagnostics for the setup screen. Reveals only whether the

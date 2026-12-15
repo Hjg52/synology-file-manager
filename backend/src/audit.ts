@@ -10,7 +10,8 @@ export type AuditEvent =
   | "access_denied"
   | "csrf_rejected"
   | "edge_identity_mismatch"
-  | "rate_limited";
+  | "rate_limited"
+  | "file_op";
 
 /**
  * Security audit trail. Callers must never pass credentials, session ids or

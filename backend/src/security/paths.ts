@@ -62,3 +62,19 @@ export function baseName(path: string): string {
   const i = path.lastIndexOf("/");
   return i >= 0 ? path.slice(i + 1) : path;
 }
+
+/**
+ * A single file or folder name for create/rename/upload. DSM has the final
+ * say (it rejects names its file system can't hold); this only blocks names
+ * that could be read as a path or that are invisible/ambiguous.
+ */
+export const FileName = z
+  .string()
+  .transform((v) => v.normalize("NFC"))
+  .refine((v) => v.trim().length > 0, "Name is required.")
+  .refine((v) => v.length <= 255, "Name is too long (max 255 characters).")
+  .refine((v) => v !== "." && v !== "..", "That name isn't allowed.")
+  .refine((v) => !/[/\\]/.test(v), "Names can't contain / or \\.")
+  // eslint-disable-next-line no-control-regex
+  .refine((v) => !/[\u0000-\u001f\u007f]/.test(v), "Names can't contain control characters.")
+  .refine((v) => v === v.trim(), "Names can't start or end with a space.");

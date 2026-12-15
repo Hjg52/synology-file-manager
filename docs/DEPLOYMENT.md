@@ -27,6 +27,15 @@ In Zero Trust > Networks > Tunnels > *your tunnel* > Public Hostname > Add:
 Then in Access > Applications, add a self-hosted application for `files.<your-domain>` with your policy (e.g. your email). Copy its AUD tag into `.env` and restart the project.
 
 ## 5. Update
+**Easiest:** over SSH on the NAS run
+
+```
+sudo sh /volume1/docker/synology-file-manager/scripts/update-nas.sh
+```
+
+It asks for a GitHub token with read access to the private repo (fine-grained, *Contents: read*), downloads `main`, replaces the code folders while keeping `.env`, then runs `docker compose -p file-access down` and `up -d --build` and shows the last log lines. The token isn't saved or shown. Override `APP_DIR`, `PROJECT` or `REF` with environment variables if yours differ. (A copy saved outside `scripts/`, such as `update.sh` in the app folder, is never touched by the update.)
+
+**By hand:**
 1. Update the code in the project folder (`sudo git pull`, or copy a fresh ZIP from GitHub over it, keeping `.env`).
 2. Rebuild **under the same project name Container Manager uses** (shown in Container Manager > Project, e.g. `file-access`):
    ```

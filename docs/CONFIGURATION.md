@@ -19,6 +19,9 @@ All settings are environment variables (see `.env.example`). Missing required va
 | `LOGIN_RATE_LIMIT_PER_MINUTE` | `10` | Per client IP. |
 | `ACCOUNT_LOCKOUT_THRESHOLD` | `8` | Failures before lockout. |
 | `ACCOUNT_LOCKOUT_MINUTES` | `15` | Lockout length. |
+| `UPLOAD_MAX_BYTES` | `21474836480` (20 GiB) | Largest single upload. |
+| `UPLOAD_STAGING_DIR` | `$DATA_DIR/uploads` | Where upload chunks are staged before going to DSM. Needs free space at least the size of the file plus 512 MB. |
+| `UPLOAD_PUSH_TIMEOUT_MINUTES` | `120` | Max time to push one staged file to DSM. |
 | `DATA_DIR` | `/data` in Docker | SQLite location. |
 | `LOG_LEVEL` | `info` | pino level. |
 | `HOST`, `PORT` | `0.0.0.0`, `8080` | Listen address inside the container. |

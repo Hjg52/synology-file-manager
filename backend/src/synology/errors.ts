@@ -59,7 +59,19 @@ export function mapCommonError(code: number): AppError | null {
   }
 }
 
-export function mapFileStationError(code: number): AppError {
+/**
+ * Map a File Station error. Operation-level codes (900 delete, 1000-1007
+ * copy/move, 1100-1101 create folder, 1200 rename, 1800-1805 upload) are
+ * generic wrappers; when DSM includes a nested per-item code (e.g. 407 no
+ * permission, 408 not found, 414 exists) that is more precise, so it wins.
+ */
+export function mapFileStationError(code: number, nested?: number): AppError {
+  if (nested !== undefined && nested !== code && code >= 900) {
+    const inner = mapFileStationError(nested);
+    if (inner.code !== "DSM_ERROR") return new AppError(inner.code, inner.message, { dsmCode: code });
+  }
+  const opErr = mapOperationError(code);
+  if (opErr) return opErr;
   const common = mapCommonError(code);
   if (common) return common;
   switch (code) {
@@ -92,4 +104,54 @@ export function mapFileStationError(code: number): AppError {
     default:
       return new AppError("DSM_ERROR", `The NAS reported an error (code ${code}).`, { dsmCode: code });
   }
+}
+
+function mapOperationError(code: number): AppError | null {
+  const e = (c: ConstructorParameters<typeof AppError>[0], m: string) => new AppError(c, m, { dsmCode: code });
+  switch (code) {
+    case 900:
+      return e("DSM_ERROR", "The NAS couldn't delete one or more items.");
+    case 1000:
+      return e("DSM_ERROR", "The NAS couldn't copy one or more items.");
+    case 1001:
+      return e("DSM_ERROR", "The NAS couldn't move one or more items.");
+    case 1002:
+      return e("NOT_FOUND", "The destination folder doesn't exist, or you can't see it.");
+    case 1003:
+      return e("CONFLICT", "An item with that name already exists in the destination.");
+    case 1004:
+      return e("CONFLICT", "A file and a folder can't replace each other.");
+    case 1006:
+      return e("INVALID_REQUEST", "A folder can't be copied or moved into itself.");
+    case 1100:
+    case 1101:
+      return e("DSM_ERROR", "The NAS couldn't create the folder. Check the name and your permissions.");
+    case 1200:
+      return e("DSM_ERROR", "The NAS couldn't rename the item. Check the name and your permissions.");
+    case 1800:
+    case 1801:
+      return e("DSM_ERROR", "The upload was interrupted. Try again.");
+    case 1802:
+      return e("INVALID_REQUEST", "The NAS rejected the upload (no file name).");
+    case 1803:
+      return e("DSM_ERROR", "The NAS couldn't save the uploaded file.");
+    case 1804:
+      return e("INVALID_REQUEST", "The file is too large for the NAS's file system.");
+    case 1805:
+      return e("CONFLICT", "A file with that name already exists.");
+    default:
+      return null;
+  }
+}
+
+/** DSM nests per-item errors (e.g. Delete 900 -> errors: [{code: 408, path}]). */
+export function nestedCode(errors: unknown): number | undefined {
+  const first = Array.isArray(errors) ? errors[0] : errors;
+  const code = (first as { code?: unknown } | undefined)?.code;
+  return typeof code === "number" ? code : undefined;
+}
+
+/** Background-task status payloads can carry an error once the task stops. */
+export function throwIfTaskError(d: { error?: { code?: number; errors?: unknown } }): void {
+  if (d.error && typeof d.error.code === "number") throw mapFileStationError(d.error.code, nestedCode(d.error.errors));
 }

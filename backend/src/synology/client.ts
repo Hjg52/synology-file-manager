@@ -1,9 +1,10 @@
 import { readFileSync } from "node:fs";
+import { randomBytes } from "node:crypto";
 import { Readable } from "node:stream";
 import { Agent, request, type Dispatcher } from "undici";
 import type { Logger } from "pino";
 import { AppError } from "../errors.js";
-import { mapAuthError, mapFileStationError } from "./errors.js";
+import { mapAuthError, mapFileStationError, nestedCode } from "./errors.js";
 
 /**
  * Thin client for the official Synology DSM Web API.
@@ -37,6 +38,12 @@ export const SUPPORTED_VERSIONS: Record<string, [number, number]> = {
   "SYNO.FileStation.List": [1, 2],
   "SYNO.FileStation.Download": [1, 2],
   "SYNO.FileStation.Thumb": [1, 2],
+  "SYNO.FileStation.CreateFolder": [1, 2],
+  "SYNO.FileStation.Rename": [1, 2],
+  "SYNO.FileStation.CopyMove": [1, 3],
+  "SYNO.FileStation.Delete": [1, 2],
+  "SYNO.FileStation.Search": [1, 2],
+  "SYNO.FileStation.Upload": [2, 2], // v2: plain multipart fields, overwrite=true|false (v3 changed the values)
 };
 
 /** APIs we look up during discovery (some are for later phases; shown in diagnostics). */
@@ -200,9 +207,73 @@ export class DsmClient {
     const env = await this.post<T>(this.url(path), toForm({ api, version, method, ...params, ...sessionParams(session) }), sessionHeaders(session));
     if (!env.success) {
       const code = env.error?.code ?? 100;
-      throw family === "auth" ? mapAuthError(code) : mapFileStationError(code);
+      throw family === "auth" ? mapAuthError(code) : mapFileStationError(code, nestedCode(env.error?.errors));
     }
     return env.data as T;
+  }
+
+  /**
+   * SYNO.FileStation.Upload: multipart/form-data with the file part last.
+   * The body is streamed from `file.open()` with an exact Content-Length, so
+   * nothing is buffered in memory. `open` may be called twice (see below).
+   */
+  async upload(
+    fields: Record<string, string | undefined>,
+    file: { name: string; size: number; open: () => Readable },
+    session: DsmSession,
+    timeoutMs: number,
+  ): Promise<unknown> {
+    const { path, version } = await this.resolve("SYNO.FileStation.Upload");
+    const attempt = async (sidInQuery: boolean) => {
+      const boundary = "----sfm" + randomBytes(16).toString("hex");
+      const parts: Record<string, string> = { api: "SYNO.FileStation.Upload", version: String(version), method: "upload" };
+      for (const [k, v] of Object.entries(fields)) if (v !== undefined) parts[k] = v;
+      if (!sidInQuery) parts._sid = session.sid;
+      let head = "";
+      for (const [k, v] of Object.entries(parts)) {
+        head += `--${boundary}\r\ncontent-disposition: form-data; name="${k}"\r\n\r\n${v}\r\n`;
+      }
+      head += `--${boundary}\r\ncontent-disposition: form-data; name="file"; filename="${multipartName(file.name)}"\r\ncontent-type: application/octet-stream\r\n\r\n`;
+      const pre = Buffer.from(head, "utf8");
+      const post = Buffer.from(`\r\n--${boundary}--\r\n`, "utf8");
+      const src = file.open();
+      async function* body() {
+        yield pre;
+        for await (const c of src) yield c as Buffer;
+        yield post;
+      }
+      // Fallback only: some DSM builds read _sid for Upload from the query string.
+      const url = this.url(path) + (sidInQuery ? `?api=SYNO.FileStation.Upload&version=${version}&method=upload&_sid=${encodeURIComponent(session.sid)}` : "");
+      let res;
+      try {
+        res = await request(url, {
+          method: "POST",
+          dispatcher: this.dispatcher,
+          body: Readable.from(body()),
+          headers: { "content-type": `multipart/form-data; boundary=${boundary}`, "content-length": String(pre.length + file.size + post.length), ...sessionHeaders(session) },
+          headersTimeout: timeoutMs,
+          bodyTimeout: timeoutMs,
+        });
+      } catch (err) {
+        src.destroy();
+        this.log.warn({ err: safeErr(err) }, "DSM upload request failed");
+        throw new AppError("DSM_UNREACHABLE", describeNetworkError(err), { cause: err });
+      }
+      const text = await res.body.text();
+      if (res.statusCode >= 400) throw new AppError("DSM_ERROR", `The NAS returned HTTP ${res.statusCode} for the upload.`);
+      try {
+        return JSON.parse(text) as DsmEnvelope<unknown>;
+      } catch {
+        throw new AppError("DSM_ERROR", "The NAS returned an unexpected response to the upload.");
+      }
+    };
+    let env = await attempt(false);
+    if (!env.success && env.error && (env.error.code === 119 || env.error.code === 106 || env.error.code === 101)) {
+      this.log.info({ dsmCode: env.error.code }, "upload: retrying with _sid in the query string");
+      env = await attempt(true);
+    }
+    if (!env.success) throw mapFileStationError(env.error?.code ?? 100, nestedCode(env.error?.errors));
+    return env.data;
   }
 
   /**
@@ -272,6 +343,12 @@ export class DsmClient {
       throw new AppError("DSM_UNREACHABLE", describeNetworkError(err), { cause: err });
     }
   }
+}
+
+/** File names in a multipart header: quotes, CR/LF and backslashes can't break out. */
+function multipartName(name: string): string {
+  // eslint-disable-next-line no-control-regex
+  return name.replace(/[\u0000-\u001f\u007f"\\]/g, "_");
 }
 
 function sessionParams(session: DsmSession): Params {

@@ -1,11 +1,12 @@
 # Test results
 
-## Automated (CI and local), 2026-12-14
+## Automated (CI and local), 2026-12-15 (v0.2.0)
 
 | Suite | Result |
 |---|---|
-| Backend (Vitest, 64 tests) | **All pass** |
+| Backend (Vitest, 92 tests) | **All pass** |
 | Frontend (Vitest + Testing Library, 7 tests) | **All pass** |
+| Browser walkthrough (Playwright, app + fake DSM) | New folder, upload, upload conflict → Replace, multi-select, copy to another share, rename, delete with confirmation, favourite, recursive search, permission-denied delete on a read-only share, dark mobile layout. No page errors other than the expected 403. |
 | TypeScript (backend + frontend) | **Clean** |
 | `npm audit --omit=dev` | **0 vulnerabilities** |
 | Docker image build (linux/amd64, local) | **Builds**; container healthy with read-only root FS and `cap_drop: ALL`; logs checked for password, sid and cookie values (none found) |
@@ -24,6 +25,7 @@ What the automated tests cover (against a **fake DSM** that implements the docum
 - Each request uses the caller's own sid; two users see different shares; DSM denial (407) surfaces as 403; path traversal rejected before DSM; downloads stream with forced attachment and filtered headers; 404 for missing files.
 - Cloudflare Access: missing/invalid/wrong-audience JWT rejected; valid Access JWT alone does not grant file access; session revoked when Access identity changes; `/healthz` open.
 - Unconfigured app starts and explains what's missing; missing File Station APIs reported.
+- v0.2.0 write operations: create folder, rename (incl. clash → 409), copy/move with overwrite off/on, move-into-itself refused before DSM, recursive delete, shared-folder roots protected, DSM denial (read-only share, other user's share) → 403 including nested task errors; task and search ids unusable by another session; zip download naming and permission; favourites per user and never granting access; chunked upload (UTF-8 names, multi-MB chunks above the JSON body limit, out-of-order/oversized/foreign chunks rejected, abort cleans staging, size limit, conflict and overwrite, `_sid` query-string fallback); CSRF required on every write.
 
 **These do not prove that real DSM enforces permissions.** That is what the live tests below are for.
 

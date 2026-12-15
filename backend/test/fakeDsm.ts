@@ -64,6 +64,12 @@ export class FakeDsm {
   thumbRequests = 0;
   /** Dev only: real image bytes for screenshots. */
   assetFor?: (path: string) => Buffer | undefined;
+  /** Per-instance, mutable copy of the tree (write operations change it). */
+  tree: Record<string, Entry[]> = structuredClone(TREE);
+  private bgTasks = new Map<string, { sid: string; error?: { code: number; errors?: unknown }; results?: unknown[] }>();
+  /** Upload simulation: where DSM reads _sid from ("body" or "query"). */
+  uploadSidFrom: "body" | "query" = "body";
+  uploads: { path: string; name: string; bytes: number; overwrite?: string; mtime?: string }[] = [];
 
   async start(): Promise<void> {
     this.server = createServer((req, res) => void this.handle(req, res));
@@ -90,7 +96,21 @@ export class FakeDsm {
     const chunks: Buffer[] = [];
     for await (const c of req) chunks.push(c as Buffer);
     const u = new URL(req.url ?? "/", "http://x");
-    const params = new URLSearchParams(req.method === "POST" ? Buffer.concat(chunks).toString() : u.search);
+    const raw = Buffer.concat(chunks);
+    const ctype = String(req.headers["content-type"] ?? "");
+    let filePart: { name: string; data: Buffer } | undefined;
+    let params: URLSearchParams;
+    if (ctype.startsWith("multipart/form-data")) {
+      const parsed = parseMultipart(raw, /boundary=(.+)$/.exec(ctype)![1]!);
+      params = parsed.fields;
+      filePart = parsed.file;
+      // Query-string params (if any) fill in what the body doesn't carry.
+      for (const [k, v] of u.searchParams) if (!params.has(k)) params.set(k, v);
+      if (this.uploadSidFrom === "query" && !u.searchParams.has("_sid")) params.delete("_sid");
+      if (Number(req.headers["content-length"]) !== raw.length) return void res.writeHead(400).end();
+    } else {
+      params = new URLSearchParams(req.method === "POST" ? raw.toString() : u.search);
+    }
     this.requests.push({ url: req.url ?? "", method: req.method ?? "", params });
 
     const json = (body: unknown, status = 200) => {
@@ -110,6 +130,12 @@ export class FakeDsm {
           "SYNO.FileStation.List": fsApi,
           "SYNO.FileStation.Download": fsApi,
           "SYNO.FileStation.Thumb": { path: "entry.cgi", minVersion: 1, maxVersion: 3 },
+          "SYNO.FileStation.CreateFolder": fsApi,
+          "SYNO.FileStation.Rename": fsApi,
+          "SYNO.FileStation.CopyMove": { path: "entry.cgi", minVersion: 1, maxVersion: 3 },
+          "SYNO.FileStation.Delete": fsApi,
+          "SYNO.FileStation.Search": fsApi,
+          "SYNO.FileStation.Upload": { path: "entry.cgi", minVersion: 1, maxVersion: 3 },
         },
       });
     }
@@ -158,7 +184,7 @@ export class FakeDsm {
     if (api === "SYNO.FileStation.List" && method === "list") {
       const folder = JSON.parse(params.get("folder_path") ?? '""') as string;
       if (!allowed(folder)) return fail(407);
-      const entries = TREE[folder];
+      const entries = this.tree[folder];
       if (!entries) return fail(408);
       const files = entries.map((e) => ({
         name: e.name,
@@ -168,13 +194,127 @@ export class FakeDsm {
       }));
       return json({ success: true, data: { files, total: files.length, offset: 0 } });
     }
+    const writable = (p: string) => allowed(p) && p.split("/")[1] !== "media";
+    const J = <T,>(k: string, d: T): T => JSON.parse(params.get(k) ?? JSON.stringify(d)) as T;
+    const newTask = (t: { error?: { code: number; errors?: unknown }; results?: unknown[] }) => {
+      const id = "FileStation_" + randomBytes(6).toString("hex");
+      this.bgTasks.set(id, { sid, ...t });
+      return id;
+    };
+    const ownTask = () => {
+      const t = this.bgTasks.get(J("taskid", ""));
+      return t && t.sid === sid ? t : undefined;
+    };
+
+    if (api === "SYNO.FileStation.CreateFolder" && method === "create") {
+      const parent = J<string[]>("folder_path", [])[0] ?? "";
+      const name = J<string[]>("name", [])[0] ?? "";
+      if (!writable(parent)) return json({ success: false, error: { code: 1100, errors: [{ code: 407, path: parent }] } });
+      if (!this.tree[parent]) return fail(408);
+      if (this.find(`${parent}/${name}`)) return fail(1100);
+      this.tree[parent]!.push({ name, isdir: true });
+      this.tree[`${parent}/${name}`] = [];
+      return json({ success: true, data: { folders: [{ isdir: true, name, path: `${parent}/${name}` }] } });
+    }
+    if (api === "SYNO.FileStation.Rename" && method === "rename") {
+      const p = J<string[]>("path", [])[0] ?? "";
+      const name = J<string[]>("name", [])[0] ?? "";
+      if (!writable(p)) return json({ success: false, error: { code: 1200, errors: [{ code: 407, path: p }] } });
+      const entry = this.find(p);
+      if (!entry) return fail(408);
+      const target = `${dirOf(p)}/${name}`;
+      if (this.find(target)) return json({ success: false, error: { code: 1200, errors: [{ code: 414, path: target }] } });
+      this.moveTree(p, target);
+      entry.name = name;
+      return json({ success: true, data: { files: [{ isdir: entry.isdir, name, path: target }] } });
+    }
+    if (api === "SYNO.FileStation.CopyMove" && method === "start") {
+      const paths = J<string[]>("path", []);
+      const dest = J<string>("dest_folder_path", "");
+      const move = params.get("remove_src") === "true";
+      const overwrite = params.get("overwrite") === "true";
+      if (!this.tree[dest]) return fail(1002);
+      let error: { code: number; errors?: unknown } | undefined;
+      if (!writable(dest) || paths.some((p) => !allowed(p) || (move && !writable(p)))) error = { code: move ? 1001 : 1000, errors: [{ code: 407 }] };
+      else if (paths.some((p) => !this.find(p))) error = { code: 408 };
+      else if (!overwrite && paths.some((p) => this.find(`${dest}/${baseOf(p)}`))) error = { code: 1003 };
+      else {
+        for (const p of paths) {
+          const target = `${dest}/${baseOf(p)}`;
+          if (this.find(target)) this.remove(target);
+          const entry = structuredClone(this.find(p)!);
+          this.copyTree(p, target);
+          this.tree[dest]!.push(entry);
+          if (move) this.remove(p);
+        }
+      }
+      return json({ success: true, data: { taskid: newTask({ error }) } });
+    }
+    if (api === "SYNO.FileStation.CopyMove" && method === "status") {
+      const t = ownTask();
+      if (!t) return fail(599);
+      return json({ success: true, data: { finished: true, progress: 1, ...(t.error ? { error: t.error } : {}) } });
+    }
+    if (api === "SYNO.FileStation.Delete" && method === "start") {
+      const paths = J<string[]>("path", []);
+      let error: { code: number; errors?: unknown } | undefined;
+      const denied = paths.find((p) => !writable(p));
+      if (denied) error = { code: 900, errors: [{ code: 407, path: denied }] };
+      else for (const p of paths) this.remove(p);
+      return json({ success: true, data: { taskid: newTask({ error }) } });
+    }
+    if (api === "SYNO.FileStation.Delete" && method === "status") {
+      const t = ownTask();
+      if (!t) return fail(599);
+      return json({ success: true, data: { finished: true, progress: 1, ...(t.error ? { error: t.error } : {}) } });
+    }
+    if ((api === "SYNO.FileStation.CopyMove" || api === "SYNO.FileStation.Delete" || api === "SYNO.FileStation.Search") && (method === "stop" || method === "clean")) {
+      if (!ownTask()) return fail(599);
+      if (method === "clean") this.bgTasks.delete(J("taskid", ""));
+      return json({ success: true });
+    }
+    if (api === "SYNO.FileStation.Search" && method === "start") {
+      const folder = J<string[]>("folder_path", [])[0] ?? "";
+      if (!allowed(folder)) return fail(407);
+      const pattern = J<string>("pattern", "").toLowerCase();
+      const results: unknown[] = [];
+      for (const [dir, entries] of Object.entries(this.tree)) {
+        if (dir !== folder && !dir.startsWith(folder + "/")) continue;
+        for (const e of entries) if (e.name.toLowerCase().includes(pattern)) results.push({ name: e.name, path: `${dir}/${e.name}`, isdir: e.isdir, additional: { size: e.size ?? 0 } });
+      }
+      return json({ success: true, data: { taskid: newTask({ results }) } });
+    }
+    if (api === "SYNO.FileStation.Search" && method === "list") {
+      const t = ownTask();
+      if (!t) return fail(599);
+      const offset = Number(params.get("offset") ?? 0);
+      const limit = Number(params.get("limit") ?? 100);
+      const all = t.results ?? [];
+      return json({ success: true, data: { finished: true, total: all.length, offset, files: all.slice(offset, offset + limit) } });
+    }
+    if (api === "SYNO.FileStation.Upload" && method === "upload") {
+      const dest = params.get("path") ?? "";
+      if (!filePart) return fail(1802);
+      if (!writable(dest)) return fail(407);
+      if (!this.tree[dest]) return fail(408);
+      const exists = this.find(`${dest}/${filePart.name}`);
+      if (exists && params.get("overwrite") !== "true") return fail(1805);
+      if (exists) this.remove(`${dest}/${filePart.name}`);
+      this.tree[dest]!.push({ name: filePart.name, isdir: false, size: filePart.data.length, content: filePart.data.toString("latin1") });
+      this.uploads.push({ path: dest, name: filePart.name, bytes: filePart.data.length, overwrite: params.get("overwrite") ?? undefined, mtime: params.get("mtime") ?? undefined });
+      return json({ success: true, data: {} });
+    }
+
     if (api === "SYNO.FileStation.Download" && method === "download") {
       const paths = JSON.parse(params.get("path") ?? "[]") as string[];
       const p = paths[0] ?? "";
-      const dir = p.slice(0, p.lastIndexOf("/"));
-      const entry = TREE[dir]?.find((e) => e.name === p.slice(p.lastIndexOf("/") + 1));
-      if (!allowed(p)) return fail(407);
-      if (!entry || entry.isdir) return fail(408);
+      const entry = this.find(p);
+      if (paths.some((x) => !allowed(x))) return fail(407);
+      if (!entry) return fail(408);
+      if (paths.length > 1 || entry.isdir) {
+        res.writeHead(200, { "content-type": "application/zip", "content-disposition": 'attachment; filename="x.zip"' });
+        return res.end("ZIP:" + paths.join(","));
+      }
       const body = this.assetFor?.(p) ?? Buffer.from(entry.content ?? "");
       const m = /^bytes=(\d+)-(\d*)$/.exec(String(req.headers.range ?? ""));
       if (m && this.honourRange) {
@@ -199,8 +339,7 @@ export class FakeDsm {
     if (api === "SYNO.FileStation.Thumb" && method === "get") {
       const p = JSON.parse(params.get("path") ?? '""') as string;
       if (!allowed(p)) return fail(407);
-      const dir = p.slice(0, p.lastIndexOf("/"));
-      const entry = TREE[dir]?.find((e) => e.name === p.slice(p.lastIndexOf("/") + 1));
+      const entry = this.find(p);
       if (!entry) {
         res.writeHead(404);
         return res.end();
@@ -213,4 +352,54 @@ export class FakeDsm {
     }
     return fail(103);
   }
+
+  find(path: string): Entry | undefined {
+    return this.tree[dirOf(path)]?.find((e) => e.name === baseOf(path));
+  }
+
+  private remove(path: string): void {
+    const list = this.tree[dirOf(path)];
+    if (list) this.tree[dirOf(path)] = list.filter((e) => e.name !== baseOf(path));
+    for (const k of Object.keys(this.tree)) if (k === path || k.startsWith(path + "/")) delete this.tree[k];
+  }
+
+  private copyTree(from: string, to: string): void {
+    for (const k of Object.keys(this.tree)) if (k === from || k.startsWith(from + "/")) this.tree[to + k.slice(from.length)] = structuredClone(this.tree[k]!);
+  }
+
+  private moveTree(from: string, to: string): void {
+    this.copyTree(from, to);
+    for (const k of Object.keys(this.tree)) if (k === from || k.startsWith(from + "/")) delete this.tree[k];
+  }
+}
+
+const dirOf = (p: string) => p.slice(0, p.lastIndexOf("/"));
+const baseOf = (p: string) => p.slice(p.lastIndexOf("/") + 1);
+
+/** Minimal multipart/form-data parser for the fake Upload endpoint. */
+function parseMultipart(body: Buffer, boundary: string): { fields: URLSearchParams; file?: { name: string; data: Buffer } } {
+  const fields = new URLSearchParams();
+  let file: { name: string; data: Buffer } | undefined;
+  const delim = Buffer.from(`--${boundary}`);
+  let pos = body.indexOf(delim);
+  const order: string[] = [];
+  while (pos !== -1) {
+    const start = pos + delim.length;
+    if (body.subarray(start, start + 2).toString() === "--") break;
+    const next = body.indexOf(delim, start);
+    if (next === -1) break;
+    const part = body.subarray(start + 2, next - 2);
+    const sep = part.indexOf("\r\n\r\n");
+    const head = part.subarray(0, sep).toString("utf8");
+    const data = part.subarray(sep + 4);
+    const name = /name="([^"]*)"/.exec(head)?.[1] ?? "";
+    const filename = /filename="([^"]*)"/.exec(head)?.[1];
+    order.push(name);
+    if (filename !== undefined) file = { name: filename, data };
+    else fields.set(name, data.toString("utf8"));
+    pos = next;
+  }
+  // DSM requires the file part to come last.
+  if (file && order[order.length - 1] !== "file") return { fields };
+  return { fields, file };
 }

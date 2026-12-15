@@ -45,6 +45,13 @@ const EnvSchema = z.object({
   DATA_DIR: z.string().default("./data"),
   STATIC_DIR: z.string().optional(),
 
+  /** Largest single file accepted for upload (bytes). Default 20 GiB. */
+  UPLOAD_MAX_BYTES: z.coerce.number().int().min(1024 * 1024).max(2 ** 50).default(20 * 1024 ** 3),
+  /** Where chunked uploads are staged before being pushed to DSM. Default: DATA_DIR/uploads. */
+  UPLOAD_STAGING_DIR: z.string().optional(),
+  /** How long the push of one staged file to DSM may take. */
+  UPLOAD_PUSH_TIMEOUT_MINUTES: z.coerce.number().int().min(1).max(24 * 60).default(120),
+
   LOGIN_RATE_LIMIT_PER_MINUTE: z.coerce.number().int().min(1).max(100).default(10),
   ACCOUNT_LOCKOUT_THRESHOLD: z.coerce.number().int().min(3).max(100).default(8),
   ACCOUNT_LOCKOUT_MINUTES: z.coerce.number().int().min(1).max(24 * 60).default(15),

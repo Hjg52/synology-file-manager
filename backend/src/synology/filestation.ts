@@ -1,4 +1,6 @@
+import type { Readable } from "node:stream";
 import type { DsmClient, DsmSession, DsmStreamResponse } from "./client.js";
+import { throwIfTaskError } from "./errors.js";
 
 /**
  * File Station operations. Every method requires the caller's own DSM
@@ -125,4 +127,139 @@ export class FileStation {
       range ? { range } : {},
     );
   }
+
+  /** Download several items (or a folder) as one zip, built by DSM. */
+  downloadZip(session: DsmSession, paths: string[]): Promise<DsmStreamResponse> {
+    return this.dsm.stream("SYNO.FileStation.Download", "download", { path: j(paths), mode: j("download") }, session);
+  }
+
+  async createFolder(session: DsmSession, parent: string, name: string): Promise<FileItem> {
+    const d = await this.dsm.call<{ folders?: DsmFile[] }>(
+      "SYNO.FileStation.CreateFolder",
+      "create",
+      { folder_path: j([parent]), name: j([name]), force_parent: "false", additional: j(["time", "perm"]) },
+      session,
+    );
+    const f = d.folders?.[0];
+    return f ? normalise({ ...f, isdir: true }) : { name, path: `${parent}/${name}`, isDir: true };
+  }
+
+  async rename(session: DsmSession, path: string, name: string): Promise<FileItem> {
+    const d = await this.dsm.call<{ files?: DsmFile[] }>(
+      "SYNO.FileStation.Rename",
+      "rename",
+      { path: j([path]), name: j([name]), additional: j(["size", "time", "perm", "type"]) },
+      session,
+    );
+    const f = d.files?.[0];
+    return f ? normalise(f) : { name, path: path.slice(0, path.lastIndexOf("/") + 1) + name, isDir: false };
+  }
+
+  async copyMoveStart(session: DsmSession, paths: string[], dest: string, move: boolean, overwrite: boolean): Promise<string> {
+    const d = await this.dsm.call<{ taskid: string }>(
+      "SYNO.FileStation.CopyMove",
+      "start",
+      {
+        path: j(paths),
+        dest_folder_path: j(dest),
+        // Omitted => DSM fails with 1003 when a name exists, which we surface as a conflict.
+        overwrite: overwrite ? "true" : undefined,
+        remove_src: move ? "true" : "false",
+        accurate_progress: "true",
+      },
+      session,
+    );
+    return d.taskid;
+  }
+
+  async copyMoveStatus(session: DsmSession, taskId: string): Promise<TaskProgress> {
+    const d = await this.dsm.call<{ finished?: boolean; progress?: number; processing_path?: string; path?: string; error?: { code?: number; errors?: unknown } }>(
+      "SYNO.FileStation.CopyMove",
+      "status",
+      { taskid: j(taskId) },
+      session,
+    );
+    throwIfTaskError(d);
+    return { finished: Boolean(d.finished), progress: clamp01(d.progress), current: d.processing_path ?? d.path };
+  }
+
+  async deleteStart(session: DsmSession, paths: string[]): Promise<string> {
+    const d = await this.dsm.call<{ taskid: string }>(
+      "SYNO.FileStation.Delete",
+      "start",
+      { path: j(paths), accurate_progress: "true", recursive: "true" },
+      session,
+    );
+    return d.taskid;
+  }
+
+  async deleteStatus(session: DsmSession, taskId: string): Promise<TaskProgress> {
+    const d = await this.dsm.call<{ finished?: boolean; progress?: number; processing_path?: string; error?: { code?: number; errors?: unknown } }>(
+      "SYNO.FileStation.Delete",
+      "status",
+      { taskid: j(taskId) },
+      session,
+    );
+    throwIfTaskError(d);
+    return { finished: Boolean(d.finished), progress: clamp01(d.progress), current: d.processing_path };
+  }
+
+  async stopTask(session: DsmSession, kind: "copymove" | "delete", taskId: string): Promise<void> {
+    await this.dsm.call(kind === "delete" ? "SYNO.FileStation.Delete" : "SYNO.FileStation.CopyMove", "stop", { taskid: j(taskId) }, session);
+  }
+
+  async searchStart(session: DsmSession, folder: string, pattern: string): Promise<string> {
+    const d = await this.dsm.call<{ taskid: string }>(
+      "SYNO.FileStation.Search",
+      "start",
+      { folder_path: j([folder]), recursive: "true", pattern: j(pattern) },
+      session,
+    );
+    return d.taskid;
+  }
+
+  async searchList(session: DsmSession, taskId: string, offset: number, limit: number): Promise<Listing & { finished: boolean }> {
+    const d = await this.dsm.call<{ finished?: boolean; files?: DsmFile[]; total?: number; offset?: number }>(
+      "SYNO.FileStation.Search",
+      "list",
+      { taskid: j(taskId), offset, limit, sort_by: j("name"), sort_direction: j("asc"), additional: j(["size", "time", "perm", "type"]) },
+      session,
+    );
+    return { finished: Boolean(d.finished), items: (d.files ?? []).map(normalise), total: d.total ?? 0, offset: d.offset ?? offset };
+  }
+
+  async searchClean(session: DsmSession, taskId: string): Promise<void> {
+    await this.dsm.call("SYNO.FileStation.Search", "stop", { taskid: j(taskId) }, session).catch(() => undefined);
+    await this.dsm.call("SYNO.FileStation.Search", "clean", { taskid: j(taskId) }, session).catch(() => undefined);
+  }
+
+  /** Push a fully staged file to DSM in one streamed multipart request. */
+  async upload(
+    session: DsmSession,
+    opts: { dest: string; name: string; size: number; mtime?: number; overwrite: boolean; open: () => Readable; timeoutMs: number },
+  ): Promise<void> {
+    await this.dsm.upload(
+      {
+        path: opts.dest,
+        create_parents: "false",
+        // Omitted => DSM fails with 1805 when the file exists (surfaced as a conflict).
+        overwrite: opts.overwrite ? "true" : undefined,
+        mtime: opts.mtime ? String(Math.trunc(opts.mtime)) : undefined,
+      },
+      { name: opts.name, size: opts.size, open: opts.open },
+      session,
+      opts.timeoutMs,
+    );
+  }
+}
+
+export interface TaskProgress {
+  finished: boolean;
+  progress: number;
+  current?: string;
+}
+
+function clamp01(n: unknown): number {
+  const v = typeof n === "number" && Number.isFinite(n) ? n : 0;
+  return Math.max(0, Math.min(1, v));
 }

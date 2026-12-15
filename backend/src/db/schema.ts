@@ -1,4 +1,4 @@
-import { sqliteTable, text, integer, index } from "drizzle-orm/sqlite-core";
+import { sqliteTable, text, integer, index, primaryKey } from "drizzle-orm/sqlite-core";
 
 /**
  * Application metadata only. This database never stores NAS file contents,
@@ -38,4 +38,20 @@ export const auditEvents = sqliteTable(
     detail: text("detail"),
   },
   (t) => [index("audit_at_idx").on(t.at)],
+);
+
+/**
+ * Per-user favourites: saved paths only. Never used for authorisation; every
+ * listing/opening of a favourite is a DSM call with the user's own session.
+ */
+export const favourites = sqliteTable(
+  "favourites",
+  {
+    username: text("username").notNull(),
+    path: text("path").notNull(),
+    name: text("name").notNull(),
+    isDir: integer("is_dir", { mode: "boolean" }).notNull(),
+    createdAt: integer("created_at").notNull(),
+  },
+  (t) => [primaryKey({ columns: [t.username, t.path] })],
 );

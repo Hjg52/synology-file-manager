@@ -78,6 +78,8 @@ export const authRoutes =
     app.post("/logout", { preHandler: requireSession(s) }, async (req, reply) => {
       const session = req.appSession!;
       await s.sessions!.destroy(session.id);
+      s.tasks.dropOwner(session.id);
+      await s.uploads?.dropOwner(session.id);
       await s.dsm!.logout(session.dsm);
       clearSessionCookie(reply, s.cookieName, s.config.COOKIE_SECURE);
       s.audit.record({ event: "logout", outcome: "success", username: session.username, ip: req.ip });

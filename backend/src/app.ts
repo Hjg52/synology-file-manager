@@ -22,6 +22,9 @@ import { LoginThrottle } from "./security/throttle.js";
 import { authRoutes } from "./routes/auth.js";
 import { fileRoutes } from "./routes/files.js";
 import { systemRoutes } from "./routes/system.js";
+import { opsRoutes } from "./routes/ops.js";
+import { TaskRegistry } from "./ops/tasks.js";
+import { UploadManager } from "./ops/uploads.js";
 
 declare module "fastify" {
   interface FastifyRequest {
@@ -50,6 +53,9 @@ export interface Services {
   audit: Audit;
   throttle: LoginThrottle;
   cookieName: string;
+  db: Db;
+  tasks: TaskRegistry;
+  uploads: UploadManager | null;
 }
 
 export async function buildApp(deps: AppDeps): Promise<{ app: FastifyInstance; services: Services }> {
@@ -96,7 +102,18 @@ export async function buildApp(deps: AppDeps): Promise<{ app: FastifyInstance; s
       ? new CfAccessVerifier(config.CF_ACCESS_TEAM_DOMAIN, config.CF_ACCESS_AUD, deps.cfJwks)
       : null;
 
-  const services: Services = { config, dsm, files, sessions, crypto, audit, throttle, cookieName };
+  const tasks = new TaskRegistry(deps.now);
+  const uploads = files
+    ? new UploadManager(files, logger, {
+        dir: config.UPLOAD_STAGING_DIR ?? join(config.DATA_DIR, "uploads"),
+        maxBytes: config.UPLOAD_MAX_BYTES,
+        pushTimeoutMs: config.UPLOAD_PUSH_TIMEOUT_MINUTES * 60_000,
+        now: deps.now,
+      })
+    : null;
+  if (uploads) await uploads.init();
+
+  const services: Services = { config, dsm, files, sessions, crypto, audit, throttle, cookieName, db, tasks, uploads };
 
   app.decorateRequest("edgeIdentity", null);
   app.decorateRequest("appSession", null);
@@ -183,6 +200,7 @@ export async function buildApp(deps: AppDeps): Promise<{ app: FastifyInstance; s
   await app.register(systemRoutes(services), { prefix: "/api/system" });
   await app.register(authRoutes(services), { prefix: "/api/auth" });
   await app.register(fileRoutes(services), { prefix: "/api/files" });
+  await app.register(opsRoutes(services), { prefix: "/api/files" });
 
   // --- Static frontend (production) -----------------------------------------
   const staticDir = config.STATIC_DIR ? resolve(config.STATIC_DIR) : null;
@@ -207,6 +225,8 @@ export async function buildApp(deps: AppDeps): Promise<{ app: FastifyInstance; s
           audit.record({ event: "session_expired", outcome: "success", username: s.username, detail: "swept" });
         }
         await audit.prune();
+        tasks.sweep();
+        await uploads?.sweep();
       } catch (err) {
         logger.error({ err: safeErr(err) }, "session sweep failed");
       }

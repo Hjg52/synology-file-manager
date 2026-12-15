@@ -24,6 +24,7 @@ let csrfToken: string | null = null;
 export const setCsrfToken = (t: string | null) => {
   csrfToken = t;
 };
+export const getCsrfToken = () => csrfToken ?? "anonymous";
 
 type Listener = (code: ErrorCode) => void;
 const authListeners = new Set<Listener>();
@@ -36,10 +37,9 @@ export const onAuthLost = (fn: Listener) => {
 export async function api<T>(path: string, init: { method?: string; body?: unknown; signal?: AbortSignal } = {}): Promise<T> {
   const method = init.method ?? "GET";
   const headers: Record<string, string> = { accept: "application/json" };
-  if (method !== "GET") {
-    headers["content-type"] = "application/json";
-    headers["x-csrf-token"] = csrfToken ?? "anonymous";
-  }
+  if (method !== "GET") headers["x-csrf-token"] = csrfToken ?? "anonymous";
+  // Only declare JSON when there is a body: Fastify rejects an empty JSON body.
+  if (init.body !== undefined) headers["content-type"] = "application/json";
   let res: Response;
   try {
     res = await fetch(path, {
@@ -128,7 +128,83 @@ export const endpoints = {
     ),
   downloadUrl: (path: string) => `/api/files/download?${new URLSearchParams({ path })}`,
   streamUrl: (path: string) => `/api/files/stream?${new URLSearchParams({ path })}`,
+  /** Folders or several items as one zip, built by DSM. */
+  archiveUrl: (paths: string[]) => {
+    const q = new URLSearchParams();
+    for (const p of paths) q.append("path", p);
+    return `/api/files/archive?${q}`;
+  },
+  createFolder: (parent: string, name: string) => api<{ item: FileItem }>("/api/files/folder", { method: "POST", body: { parent, name } }),
+  rename: (path: string, name: string) => api<{ item: FileItem }>("/api/files/rename", { method: "POST", body: { path, name } }),
+  transfer: (body: { paths: string[]; dest: string; mode: "copy" | "move"; overwrite?: boolean }) => api<{ taskId: string }>("/api/files/transfer", { method: "POST", body }),
+  remove: (paths: string[]) => api<{ taskId: string }>("/api/files/delete", { method: "POST", body: { paths } }),
+  task: (id: string) => api<TaskStatus>(`/api/files/tasks/${encodeURIComponent(id)}`),
+  cancelTask: (id: string) => api<{ cancelled: boolean }>(`/api/files/tasks/${encodeURIComponent(id)}/cancel`, { method: "POST", body: {} }),
+  searchStart: (path: string, query: string) => api<{ searchId: string }>("/api/files/search", { method: "POST", body: { path, query } }),
+  searchList: (id: string) => api<Listing & { finished: boolean }>(`/api/files/search/${encodeURIComponent(id)}?limit=500`),
+  searchClear: (id: string) => api<{ cleared: boolean }>(`/api/files/search/${encodeURIComponent(id)}`, { method: "DELETE" }),
+  favourites: () => api<{ items: Favourite[] }>("/api/files/favourites"),
+  addFavourite: (path: string, isDir: boolean) => api<{ ok: true }>("/api/files/favourites", { method: "POST", body: { path, isDir } }),
+  removeFavourite: (path: string) => api<{ ok: true }>(`/api/files/favourites?${new URLSearchParams({ path })}`, { method: "DELETE" }),
+  uploadCreate: (body: { dest: string; name: string; size: number; mtime?: number; overwrite: boolean }) =>
+    api<UploadStatus & { chunkSize: number }>("/api/files/uploads", { method: "POST", body }),
+  uploadComplete: (id: string) => api<UploadStatus>(`/api/files/uploads/${encodeURIComponent(id)}/complete`, { method: "POST", body: {} }),
+  uploadStatus: (id: string) => api<UploadStatus>(`/api/files/uploads/${encodeURIComponent(id)}`),
+  uploadAbort: (id: string) => api<{ aborted: boolean }>(`/api/files/uploads/${encodeURIComponent(id)}`, { method: "DELETE" }),
   /** `v` (file mtime) busts the browser cache when a file changes. */
   thumbUrl: (path: string, size: "small" | "medium" | "large", v?: number) =>
     `/api/files/thumb?${new URLSearchParams({ path, size, ...(v ? { v: String(v) } : {}) })}`,
 };
+
+export interface TaskStatus {
+  kind: "copy" | "move" | "delete";
+  finished: boolean;
+  progress: number;
+  current?: string;
+}
+export interface Favourite {
+  path: string;
+  name: string;
+  isDir: boolean;
+}
+export interface UploadStatus {
+  id: string;
+  name: string;
+  dest: string;
+  size: number;
+  received: number;
+  state: "receiving" | "pushing" | "done" | "error";
+  error?: { code: ErrorCode; message: string };
+}
+
+/**
+ * Send one upload chunk with progress events (fetch has no upload progress).
+ * Resolves with the server's view of the upload; rejects with ApiError.
+ */
+export function putChunk(id: string, offset: number, blob: Blob, onProgress: (loaded: number) => void, signal: AbortSignal): Promise<UploadStatus> {
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open("PUT", `/api/files/uploads/${encodeURIComponent(id)}?offset=${offset}`);
+    xhr.withCredentials = true;
+    xhr.setRequestHeader("content-type", "application/octet-stream");
+    xhr.setRequestHeader("x-csrf-token", getCsrfToken());
+    xhr.upload.onprogress = (e) => onProgress(e.loaded);
+    const abort = () => xhr.abort();
+    signal.addEventListener("abort", abort, { once: true });
+    xhr.onload = () => {
+      signal.removeEventListener("abort", abort);
+      const data = safeJson(xhr.responseText) as { error?: { code?: ErrorCode; message?: string } } | UploadStatus | null;
+      if (xhr.status >= 200 && xhr.status < 300) return resolve(data as UploadStatus);
+      const err = (data as { error?: { code?: ErrorCode; message?: string } } | null)?.error;
+      const e = new ApiError(err?.code ?? "INTERNAL", err?.message ?? `Upload failed (${xhr.status}).`, xhr.status);
+      if (e.isAuth) authListeners.forEach((l) => l(e.code));
+      reject(e);
+    };
+    xhr.onerror = () => {
+      signal.removeEventListener("abort", abort);
+      reject(new ApiError("NETWORK", "The connection dropped during the upload.", 0));
+    };
+    xhr.onabort = () => reject(new DOMException("Aborted", "AbortError"));
+    xhr.send(blob);
+  });
+}
