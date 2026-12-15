@@ -214,6 +214,39 @@ describe("passkeys", () => {
     expect(other.json().error.message).toMatch(/where it was set up/);
   });
 
+  it("deletes a passkey after 5 wrong-key unlocks in a row", async () => {
+    const auth = new SoftAuthenticator();
+    const s = await signIn("alice", "alice-pw");
+    await enrol(auth, s, "alice-pw");
+    for (let i = 0; i < 4; i++) expect((await passkeyLogin(auth, { prf: b64u(randomBytes(32)) })).res.statusCode).toBe(401);
+    expect((await passkeyLogin(auth)).res.statusCode).toBe(200); // a success resets the count
+    for (let i = 0; i < 4; i++) await passkeyLogin(auth, { prf: b64u(randomBytes(32)) });
+    const last = (await passkeyLogin(auth, { prf: b64u(randomBytes(32)) })).res;
+    expect(last.json().error.message).toMatch(/too many times and has been removed/);
+    expect(h.db.$client.prepare("SELECT count(*) n FROM passkeys").get()).toEqual({ n: 0 });
+  });
+
+  it("browser-key passkeys need password + code after 30 days unused; PRF ones after 90", async () => {
+    const dev = new SoftAuthenticator(undefined, undefined, false);
+    const browserKey = b64u(randomBytes(32));
+    const s = await signIn("alice", "alice-pw");
+    const start = await post("/api/auth/passkeys/start", { password: "alice-pw", name: "Bitwarden" }, s.cookie, s.csrf);
+    const fin = (await post("/api/auth/passkeys/finish", dev.create((start.json() as { options: { challenge: string } }).options), s.cookie, s.csrf)).json() as { options: { challenge: string } };
+    expect((await post("/api/auth/passkeys/prf", { ...dev.get(fin.options), prf: browserKey, keySource: "device" }, s.cookie, s.csrf)).statusCode).toBe(200);
+    h.clock.now += 31 * 86_400_000;
+    const r = (await passkeyLogin(dev, { prf: browserKey })).res;
+    expect(r.statusCode).toBe(403);
+    expect(r.json().error.message).toMatch(/30 days/);
+    await signIn("alice", "alice-pw");
+    expect((await passkeyLogin(dev, { prf: browserKey })).res.statusCode).toBe(200);
+
+    const apple = new SoftAuthenticator();
+    const s2 = await signIn("alice", "alice-pw");
+    await enrol(apple, s2, "alice-pw");
+    h.clock.now += 31 * 86_400_000;
+    expect((await passkeyLogin(apple)).res.statusCode).toBe(200);
+  });
+
   it("needs the right PRF output, a fresh challenge and the right site", async () => {
     const auth = new SoftAuthenticator();
     const s = await signIn("alice", "alice-pw");

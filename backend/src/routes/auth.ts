@@ -4,7 +4,7 @@ import { SessionCrypto } from "../sessions/crypto.js";
 import { z } from "zod";
 import { AppError } from "../errors.js";
 import { clearSessionCookie, deviceCookieName, setDeviceCookie, setSessionCookie, type Services } from "../app.js";
-import { BROWSER_TRUST_DAYS } from "../passkeys/passkeys.js";
+import { BROWSER_TRUST_DAYS, DEVICE_KEY_TRUST_DAYS } from "../passkeys/passkeys.js";
 import { requireSession } from "./guard.js";
 
 const LoginBody = z.object({
@@ -123,12 +123,13 @@ export const authRoutes =
           s.audit.record({ event: "login", outcome: "failure", username, ip: req.ip, detail: "passkey, throttled" });
           throw new AppError("TOO_MANY_ATTEMPTS", `Too many failed attempts. Try again in ${Math.ceil(wait / 60000)} minute(s).`);
         }
-        if (!(await pk.browserTrusted(req.cookies[deviceCookieName(s.config.COOKIE_SECURE)], username))) {
+        const maxDays = found.keySource === "device" ? DEVICE_KEY_TRUST_DAYS : BROWSER_TRUST_DAYS;
+        if (!(await pk.browserTrusted(req.cookies[deviceCookieName(s.config.COOKIE_SECURE)], username, maxDays))) {
           secret.password = "";
           s.audit.record({ event: "login", outcome: "failure", username, ip: req.ip, detail: "passkey: browser needs password sign-in" });
           throw new AppError(
             "FORBIDDEN",
-            "Sign in with your password and verification code on this device first. This is needed once per device after the panic button, on a device that hasn't signed in with a password yet, or after 90 days without use.",
+            `Sign in with your password and verification code on this device first. This is needed once per device after the panic button, on a device that hasn't signed in with a password yet, or after ${maxDays} days without use.`,
           );
         }
         await replaceExisting(req);

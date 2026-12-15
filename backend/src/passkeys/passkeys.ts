@@ -32,6 +32,10 @@ const ENROL_TTL_MS = 5 * 60_000;
 const MAX_PENDING = 200;
 const MAX_PER_USER = 10;
 const MAX_BROWSERS_PER_USER = 20;
+/** Wrong-key unlocks in a row before a passkey is deleted. */
+const MAX_FAILURES = 5;
+/** Browser-key (no-PRF) passkeys need password + code after this long unused (TD-033). */
+export const DEVICE_KEY_TRUST_DAYS = 30;
 /** A browser that hasn't signed in for this long must use password + code again. */
 export const BROWSER_TRUST_DAYS = 90;
 
@@ -118,11 +122,11 @@ export class Passkeys {
     return token;
   }
 
-  async browserTrusted(token: string | undefined, username: string): Promise<boolean> {
+  async browserTrusted(token: string | undefined, username: string, maxDays = BROWSER_TRUST_DAYS): Promise<boolean> {
     if (!token) return false;
     const [row] = await this.db.select().from(trustedBrowsers).where(eq(trustedBrowsers.idHash, hash(token)));
     if (!row || row.username !== username) return false;
-    if (row.lastUsedAt < this.now() - BROWSER_TRUST_DAYS * 86_400_000) return false;
+    if (row.lastUsedAt < this.now() - Math.min(maxDays, BROWSER_TRUST_DAYS) * 86_400_000) return false;
     await this.db.update(trustedBrowsers).set({ lastUsedAt: this.now() }).where(eq(trustedBrowsers.idHash, row.idHash));
     return true;
   }
@@ -260,7 +264,7 @@ export class Passkeys {
   }
 
   /** Verifies a sign-in and opens the passkey's secret. */
-  async verifyLogin(response: AuthenticationResponseJSON, prf: string | undefined): Promise<{ id: string; username: string; secret: PasskeySecret }> {
+  async verifyLogin(response: AuthenticationResponseJSON, prf: string | undefined): Promise<{ id: string; username: string; keySource: KeySource; secret: PasskeySecret }> {
     const fail = () => new AppError("UNAUTHENTICATED", "That passkey wasn't accepted. Sign in with your password instead.");
     const [row] = await this.db.select().from(passkeys).where(eq(passkeys.id, response.id));
     const consume = (c: string) => {
@@ -299,6 +303,12 @@ export class Passkeys {
     try {
       const plain = open(key, row.secretEnc, aad(row.username, row.id));
       if (plain === null) {
+        // Right passkey, wrong key: someone may be guessing. Too many in a row and it goes.
+        if (row.failures + 1 >= MAX_FAILURES) {
+          await this.drop(row.id);
+          throw new AppError("UNAUTHENTICATED", "This passkey failed to unlock too many times and has been removed. Sign in with your password and set it up again.");
+        }
+        await this.db.update(passkeys).set({ failures: row.failures + 1 }).where(eq(passkeys.id, row.id));
         if (row.keySource === "device") {
           throw new AppError(
             "UNAUTHENTICATED",
@@ -311,8 +321,8 @@ export class Passkeys {
     } finally {
       key.fill(0);
     }
-    await this.db.update(passkeys).set({ counter: v.authenticationInfo.newCounter, lastUsedAt: this.now() }).where(eq(passkeys.id, row.id));
-    return { id: row.id, username: row.username, secret };
+    await this.db.update(passkeys).set({ counter: v.authenticationInfo.newCounter, lastUsedAt: this.now(), failures: 0 }).where(eq(passkeys.id, row.id));
+    return { id: row.id, username: row.username, keySource: row.keySource as KeySource, secret };
   }
 
   // --- helpers ---------------------------------------------------------------------
