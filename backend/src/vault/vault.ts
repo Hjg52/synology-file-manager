@@ -10,7 +10,7 @@ import { AppError } from "../errors.js";
 import type { DsmSession } from "../synology/client.js";
 import { safeErr } from "../synology/client.js";
 import type { FileItem, FileStation } from "../synology/filestation.js";
-import type { FolderLocks, Lock } from "../locks/locks.js";
+import { lockedError, type FolderLocks, type Lock } from "../locks/locks.js";
 import {
   BLOB_RE, CHUNK, DecryptStream, EncryptStream, HEADER_LEN, INDEX_SLOTS, VAULT_HEADER, cipherRange, cipherSize, isVaultInternal, newBlobId, openIndex,
   sameHash, sealIndex, unwrapKey, wrapKey, type IndexEntry, type VaultHeader, type VaultIndex, type VaultState,
@@ -267,7 +267,16 @@ export class Vaults {
     const lock = await this.locks.covering(username, path);
     if (!lock?.vaultId) return null;
     const fk = this.locks.keyFor(sessionId, lock.id);
-    if (!fk) return null; // still locked: the lock guard refuses it
+    if (!fk) {
+      // Unlocked on this device before the folder became encrypted, so this
+      // session has no key. Treating it as a plain folder would show it empty
+      // and let uploads land unencrypted: lock it and ask for the password.
+      if (this.locks.isUnlocked(sessionId, lock.id)) {
+        this.locks.lock(sessionId, lock.id);
+        throw lockedError();
+      }
+      return null; // still locked: the lock guard refuses it
+    }
     const job = this.jobs.get(lock.vaultId);
     if (job?.running) throw new AppError("BUSY", `This folder is being ${job.kind === "decrypt" ? "decrypted" : "encrypted"} (${job.done} of ${job.total} files). Try again when it has finished.`);
     const idx = await this.loadIndex(dsm, lock, fk);

@@ -278,4 +278,20 @@ describe("encrypted folders", () => {
     expect(await waitJob(id)).toMatchObject({ state: "encrypted" });
     expect((await list("/home/Notes")).body.items.map((i) => i.name).sort()).toEqual(["Tax", "a.md", "photo.jpg"]);
   }, 60_000);
+
+  it("a device that unlocked before encryption must unlock again (no empty view, no plaintext uploads)", async () => {
+    const r = await login(h, "alice", "alice-pw");
+    const phone = { cookie: r.cookie!, csrf: r.body.csrfToken! };
+    const asPhone = (url: string, payload: unknown) =>
+      h.app.inject({ method: "POST", url, cookies: { "__Host-sfm_session": phone.cookie }, headers: { "x-csrf-token": phone.csrf }, payload: payload as never });
+    const id = await setup();
+    expect((await asPhone(`/api/files/locks/${id}/unlock`, { password: PW })).statusCode).toBe(200);
+    await encryptFully(id);
+    expect((await asPhone("/api/files/list", { path: "/home/Notes" })).statusCode).toBe(423);
+    expect((await asPhone("/api/files/uploads", { dest: "/home/Notes", name: "x.txt", size: 1 })).statusCode).toBe(423);
+    expect((await asPhone(`/api/files/locks/${id}/unlock`, { password: PW })).statusCode).toBe(200);
+    const l = await asPhone("/api/files/list", { path: "/home/Notes" });
+    expect(l.statusCode).toBe(200);
+    expect(l.json().encrypted).toBe(true);
+  });
 });
