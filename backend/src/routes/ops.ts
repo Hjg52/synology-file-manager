@@ -8,7 +8,7 @@ import { baseName, contentDisposition, DsmPath, FileName } from "../security/pat
 import { CHUNK_MAX_BYTES } from "../ops/uploads.js";
 import { requireSession } from "./guard.js";
 import { pathFromRef, refFor, RefsQuery } from "../security/refs.js";
-import { guardPath, guardTree, presentItems } from "./locks.js";
+import { guardPath, guardTree, presentItems, vaultAt } from "./locks.js";
 
 /**
  * Write operations and other per-user features. Every NAS call uses the
@@ -68,6 +68,12 @@ export const opsRoutes =
     app.post("/folder", async (req) => {
       const b = FolderBody.parse(req.body);
       await guardPath(s, req, b.parent);
+      const v = await vaultAt(s, req, b.parent);
+      if (v) {
+        const item = await s.vaults!.mkdir(dsmOf(req), v.lock, v.fk, v.rel, b.name);
+        await op(req, "create_folder", "(encrypted folder)", [b.parent]);
+        return { item: { ...item, ref: refFor(s, req, item.path) } };
+      }
       const item = await files().createFolder(dsmOf(req), b.parent, b.name);
       await op(req, "create_folder", `${b.parent}/${b.name}`, [b.parent]);
       return { item: { ...item, ref: refFor(s, req, item.path) } };
@@ -77,6 +83,12 @@ export const opsRoutes =
       const b = RenameBody.parse(req.body);
       if (isShareRoot(b.path)) throw new AppError("INVALID_REQUEST", "Shared folders can only be renamed in DSM.");
       await guardPath(s, req, b.path);
+      const v = await vaultAt(s, req, b.path);
+      if (v && v.rel) {
+        const item = await s.vaults!.rename(dsmOf(req), v.lock, v.fk, v.rel, b.name);
+        await op(req, "rename", "(encrypted folder)", [b.path]);
+        return { item: { ...item, ref: refFor(s, req, item.path) } };
+      }
       const item = await files().rename(dsmOf(req), b.path, b.name);
       // Locks on (or inside) the renamed folder follow it to its new name.
       await s.locks.moved(user(req), b.path, item.path);
@@ -100,6 +112,9 @@ export const opsRoutes =
         }
       }
       await guardPath(s, req, b.dest);
+      for (const p of [...b.paths, b.dest]) {
+        if (await vaultAt(s, req, p)) throw new AppError("CONFLICT", "Copying or moving into, out of or inside an encrypted folder isn't supported yet. Download and upload instead.");
+      }
       const dsmTaskId = await files().copyMoveStart(dsmOf(req), b.paths, b.dest, b.mode === "move", b.overwrite);
       const task = s.tasks.add({ owner: req.appSession!.id, username: req.appSession!.username, kind: b.mode, dsmTaskId, label: `${b.paths.length} item(s) to ${b.dest}` });
       await op(req, b.mode, `${b.paths.length} item(s) [${b.paths.slice(0, 5).join(", ")}${b.paths.length > 5 ? ", …" : ""}] -> ${b.dest}${b.overwrite ? " (overwrite)" : ""}`, [...b.paths, b.dest]);
@@ -110,6 +125,17 @@ export const opsRoutes =
       const b = DeleteBody.parse(req.body);
       if (b.paths.some(isShareRoot)) throw new AppError("INVALID_REQUEST", "Shared folders can't be deleted here.");
       for (const p of b.paths) await guardTree(s, req, p);
+      const vs = await Promise.all(b.paths.map((p) => vaultAt(s, req, p)));
+      if (vs.some(Boolean)) {
+        const v = vs[0];
+        if (!v || vs.some((x) => !x || x.lock.id !== v.lock.id || !x.rel)) throw new AppError("INVALID_REQUEST", "Delete items inside an encrypted folder separately from other items.");
+        const blobs = await s.vaults!.remove(dsmOf(req), v.lock, v.fk, vs.map((x) => x!.rel));
+        // The items are gone from the index already; DSM removes the encrypted files.
+        const dsmTaskId = blobs.length ? await files().deleteStart(dsmOf(req), blobs) : "";
+        const task = s.tasks.add({ owner: req.appSession!.id, username: req.appSession!.username, kind: "delete", dsmTaskId, label: `${b.paths.length} item(s)` });
+        await op(req, "delete", "(encrypted folder)", b.paths);
+        return { taskId: task.id };
+      }
       const dsmTaskId = await files().deleteStart(dsmOf(req), b.paths);
       const task = s.tasks.add({ owner: req.appSession!.id, username: req.appSession!.username, kind: "delete", dsmTaskId, label: `${b.paths.length} item(s)`, paths: b.paths });
       await op(req, "delete", `${b.paths.length} item(s) [${b.paths.slice(0, 5).join(", ")}${b.paths.length > 5 ? ", …" : ""}]`, b.paths);
@@ -119,6 +145,10 @@ export const opsRoutes =
     app.get("/tasks/:id", async (req) => {
       const { id } = IdParam.parse(req.params);
       const t = s.tasks.get(id, req.appSession!.id, ["copy", "move", "delete"]);
+      if (!t.dsmTaskId) {
+        s.tasks.remove(t.id);
+        return { kind: t.kind, finished: true, progress: 1 };
+      }
       try {
         const st = t.kind === "delete" ? await files().deleteStatus(dsmOf(req), t.dsmTaskId) : await files().copyMoveStatus(dsmOf(req), t.dsmTaskId);
         if (st.finished) {
@@ -137,7 +167,7 @@ export const opsRoutes =
     app.post("/tasks/:id/cancel", async (req) => {
       const { id } = IdParam.parse(req.params);
       const t = s.tasks.get(id, req.appSession!.id, ["copy", "move", "delete"]);
-      await files().stopTask(dsmOf(req), t.kind === "delete" ? "delete" : "copymove", t.dsmTaskId);
+      if (t.dsmTaskId) await files().stopTask(dsmOf(req), t.kind === "delete" ? "delete" : "copymove", t.dsmTaskId);
       s.tasks.remove(t.id);
       await op(req, "cancel", t.kind, []);
       return { cancelled: true };
@@ -147,6 +177,12 @@ export const opsRoutes =
     app.post("/search", async (req) => {
       const b = SearchBody.parse(req.body);
       await guardPath(s, req, b.path);
+      const v = await vaultAt(s, req, b.path);
+      if (v) {
+        const results = s.vaults!.search(v.lock, v.idx, v.rel, b.query);
+        const task = s.tasks.add({ owner: req.appSession!.id, username: req.appSession!.username, kind: "search", dsmTaskId: "", label: "", results });
+        return { searchId: task.id };
+      }
       const dsmTaskId = await files().searchStart(dsmOf(req), b.path, b.query);
       const task = s.tasks.add({ owner: req.appSession!.id, username: req.appSession!.username, kind: "search", dsmTaskId, label: b.path });
       return { searchId: task.id };
@@ -156,6 +192,10 @@ export const opsRoutes =
       const { id } = IdParam.parse(req.params);
       const q = SearchQuery.parse(req.query);
       const t = s.tasks.get(id, req.appSession!.id, ["search"]);
+      if (t.results) {
+        const p = await presentItems(s, req, t.results.slice(q.offset, q.offset + q.limit));
+        return { finished: true, total: t.results.length, offset: q.offset, items: p.items };
+      }
       const l = await files().searchList(dsmOf(req), t.dsmTaskId, q.offset, q.limit);
       // Nothing inside a locked folder, and not the locked folder itself.
       const p = await presentItems(s, req, l.items, { dropRoots: true });
@@ -166,7 +206,7 @@ export const opsRoutes =
       const { id } = IdParam.parse(req.params);
       const t = s.tasks.get(id, req.appSession!.id, ["search"]);
       s.tasks.remove(t.id);
-      await files().searchClean(dsmOf(req), t.dsmTaskId);
+      if (t.dsmTaskId) await files().searchClean(dsmOf(req), t.dsmTaskId);
       return { cleared: true };
     });
 
@@ -176,6 +216,9 @@ export const opsRoutes =
       const paths = r.map((ref) => pathFromRef(s, req, ref));
       if (paths.length > 200) throw new AppError("INVALID_REQUEST", "Too many items for one zip (max 200).");
       for (const p of paths) await guardTree(s, req, p);
+      for (const p of paths) {
+        if (await vaultAt(s, req, p)) throw new AppError("INVALID_REQUEST", "Zip downloads aren't available inside encrypted folders yet. Download files one at a time.");
+      }
       const res = await files().downloadZip(dsmOf(req), paths);
       reply.raw.on("close", () => res.body.destroy());
       const name = paths.length === 1 ? baseName(paths[0]!) : baseName(parentOf(paths[0]!)) || "download";
@@ -192,6 +235,8 @@ export const opsRoutes =
     app.post("/uploads", async (req) => {
       const b = UploadCreate.parse(req.body);
       await guardPath(s, req, b.dest);
+      const v = await vaultAt(s, req, b.dest);
+      if (v && v.rel && !s.vaults!.find(v.idx, v.rel)?.dir) throw new AppError("NOT_FOUND", "That folder doesn't exist.");
       const st = await s.uploads!.create(req.appSession!.id, req.appSession!.username, b);
       return { ...st, chunkSize: 32 * 1024 * 1024 };
     });
@@ -209,7 +254,27 @@ export const opsRoutes =
 
     app.post("/uploads/:id/complete", async (req) => {
       const { id } = IdParam.parse(req.params);
-      const st = s.uploads!.complete(id, req.appSession!.id, dsmOf(req));
+      const cur = s.uploads!.status(id, req.appSession!.id);
+      const v = await vaultAt(s, req, cur.dest);
+      const dsm = dsmOf(req);
+      // Into an encrypted folder: encrypt while pushing, then add it to the index.
+      const fk = v ? Buffer.from(v.fk) : null;
+      const push = v && fk
+        ? async (staged: { name: string; size: number; mtime?: number; overwrite: boolean; open: () => import("node:stream").Readable }) => {
+            const blob = await s.vaults!.putBlob(dsm, v.lock, fk, staged.size, async () => staged.open());
+            const rel = v.rel ? `${v.rel}/${staged.name}` : staged.name;
+            try {
+              const old = await s.vaults!.addFile(dsm, v.lock, fk, rel, blob, staged.size, staged.mtime, staged.overwrite);
+              if (old.length) await files().deleteStart(dsm, old).catch(() => undefined);
+            } catch (e) {
+              await files().deleteStart(dsm, [`${v.lock.path}/${blob.id}.sfm`]).catch(() => undefined);
+              throw e;
+            } finally {
+              fk.fill(0);
+            }
+          }
+        : undefined;
+      const st = s.uploads!.complete(id, req.appSession!.id, dsm, push);
       await op(req, "upload", `${st.dest}/${st.name} (${st.size} bytes)`, [st.dest]);
       return st;
     });

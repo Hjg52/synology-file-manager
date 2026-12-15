@@ -27,6 +27,7 @@ import { lockRoutes } from "./routes/locks.js";
 import { TaskRegistry } from "./ops/tasks.js";
 import { UploadManager } from "./ops/uploads.js";
 import { FolderLocks, loadLockKey } from "./locks/locks.js";
+import { Vaults } from "./vault/vault.js";
 
 declare module "fastify" {
   interface FastifyRequest {
@@ -61,6 +62,7 @@ export interface Services {
   tasks: TaskRegistry;
   uploads: UploadManager | null;
   locks: FolderLocks;
+  vaults: Vaults | null;
 }
 
 export async function buildApp(deps: AppDeps): Promise<{ app: FastifyInstance; services: Services }> {
@@ -124,7 +126,9 @@ export async function buildApp(deps: AppDeps): Promise<{ app: FastifyInstance; s
 
   const locks = new FolderLocks(db, deps.lockKey ?? loadLockKey(config.FOLDER_LOCK_KEY_FILE ?? join(config.DATA_DIR, "folder-locks.key")), deps.now);
 
-  const services: Services = { config, dsm, files, sessions, crypto, audit, throttle, cookieName, db, tasks, uploads, locks };
+  const vaults = files ? new Vaults(files, locks, logger, { pushTimeoutMs: config.UPLOAD_PUSH_TIMEOUT_MINUTES * 60_000 }) : null;
+
+  const services: Services = { config, dsm, files, sessions, crypto, audit, throttle, cookieName, db, tasks, uploads, locks, vaults };
 
   app.decorateRequest("edgeIdentity", null);
   app.decorateRequest("appSession", null);

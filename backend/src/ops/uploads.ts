@@ -1,4 +1,4 @@
-import { randomBytes } from "node:crypto";
+import { createCipheriv, createDecipheriv, randomBytes } from "node:crypto";
 import { createReadStream, createWriteStream } from "node:fs";
 import { mkdir, open, readdir, rm, statfs, truncate } from "node:fs/promises";
 import { join } from "node:path";
@@ -43,8 +43,32 @@ interface Upload {
   state: UploadState;
   error?: { code: string; message: string };
   file: string;
+  /** Staged bytes are AES-256-CTR encrypted under this per-upload key, held only in memory. */
+  key: Buffer;
+  iv: Buffer;
   busy: boolean;
   updatedAt: number;
+}
+
+/** What a custom push (e.g. into an encrypted folder) receives. */
+export interface StagedUpload {
+  dest: string;
+  name: string;
+  size: number;
+  mtime?: number;
+  overwrite: boolean;
+  /** Opens the staged plaintext (decrypted on the fly). */
+  open: () => Readable;
+}
+
+/** AES-256-CTR positioned at `offset`, so chunks can be encrypted independently. */
+function ctrAt(decrypt: boolean, key: Buffer, iv: Buffer, offset: number) {
+  let ctr = BigInt("0x" + iv.toString("hex")) + BigInt(Math.floor(offset / 16));
+  ctr &= (1n << 128n) - 1n;
+  const at = Buffer.from(ctr.toString(16).padStart(32, "0"), "hex");
+  const c = decrypt ? createDecipheriv("aes-256-ctr", key, at) : createCipheriv("aes-256-ctr", key, at);
+  if (offset % 16) c.update(Buffer.alloc(offset % 16));
+  return c;
 }
 
 export interface UploadStatus {
@@ -104,7 +128,7 @@ export class UploadManager {
     const id = randomBytes(16).toString("base64url");
     const file = join(this.opts.dir, id);
     await (await open(file, "wx", 0o600)).close();
-    const u: Upload = { id, owner, username, ...input, received: 0, state: "receiving", file, busy: false, updatedAt: this.now() };
+    const u: Upload = { id, owner, username, ...input, received: 0, state: "receiving", file, key: randomBytes(32), iv: randomBytes(16), busy: false, updatedAt: this.now() };
     this.uploads.set(id, u);
     return view(u);
   }
@@ -132,7 +156,8 @@ export class UploadManager {
       },
     });
     try {
-      await pipeline(body, counter, createWriteStream(u.file, { flags: "a" }));
+      // Staged data never sits on disk in the clear (TD-022).
+      await pipeline(body, counter, ctrAt(false, u.key, u.iv, offset), createWriteStream(u.file, { flags: "a" }));
       if (seen !== length) throw new AppError("INVALID_REQUEST", "Chunk ended early. Resend it.");
       u.received += length;
       u.updatedAt = this.now();
@@ -148,24 +173,16 @@ export class UploadManager {
   }
 
   /** All bytes received: push to DSM in the background with the user's session. */
-  complete(id: string, owner: string, dsm: DsmSession): UploadStatus {
+  complete(id: string, owner: string, dsm: DsmSession, push?: (staged: StagedUpload) => Promise<void>): UploadStatus {
     const u = this.get(id, owner);
     if (u.state !== "receiving" || u.busy) throw new AppError("CONFLICT", "This upload can't be completed now.");
     if (u.received !== u.size) throw new AppError("CONFLICT", `Only ${u.received} of ${u.size} bytes have arrived.`);
     u.state = "pushing";
     u.updatedAt = this.now();
+    const open = () => createReadStream(u.file).pipe(ctrAt(true, u.key, u.iv, 0));
+    const staged: StagedUpload = { dest: u.dest, name: u.name, size: u.size, mtime: u.mtime, overwrite: u.overwrite, open };
     const p = this.pushGate
-      .run(() =>
-        this.files.upload(dsm, {
-          dest: u.dest,
-          name: u.name,
-          size: u.size,
-          mtime: u.mtime,
-          overwrite: u.overwrite,
-          open: () => createReadStream(u.file),
-          timeoutMs: this.opts.pushTimeoutMs,
-        }),
-      )
+      .run(() => (push ? push(staged) : this.files.upload(dsm, { ...staged, timeoutMs: this.opts.pushTimeoutMs })))
       .then(
         () => {
           u.state = "done";
@@ -179,6 +196,7 @@ export class UploadManager {
       )
       .finally(async () => {
         u.updatedAt = this.now();
+        u.key.fill(0);
         await rm(u.file, { force: true });
         this.pending.delete(p);
       });

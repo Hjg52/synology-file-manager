@@ -315,7 +315,7 @@ export class FakeDsm {
         res.writeHead(200, { "content-type": "application/zip", "content-disposition": 'attachment; filename="x.zip"' });
         return res.end("ZIP:" + paths.join(","));
       }
-      const body = this.assetFor?.(p) ?? Buffer.from(entry.content ?? "");
+      const body = this.assetFor?.(p) ?? Buffer.from(entry.content ?? "", "latin1");
       const m = /^bytes=(\d+)-(\d*)$/.exec(String(req.headers.range ?? ""));
       if (m && this.honourRange) {
         const start = Number(m[1]);

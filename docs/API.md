@@ -42,9 +42,14 @@ Mutating requests (`POST`, `PUT`, `DELETE`) must send `X-CSRF-Token` (the value 
 | POST | `/api/files/locks/:id/lock` | cookie + CSRF | Lock one again. |
 | POST | `/api/files/locks/lock-all` | cookie + CSRF | Lock everything for this session. The browser calls this on every page load. |
 | POST | `/api/files/locks/:id/update` | cookie + CSRF | `{password, disguise, newPassword?}`. |
-| POST | `/api/files/locks/:id/remove` | cookie + CSRF | `{password}`. |
+| POST | `/api/files/locks/:id/remove` | cookie + CSRF | `{password}`. Refused (409) for an encrypted folder: decrypt it first. |
+| GET | `/api/files/locks/:id/status` | cookie | `{encrypted, state, job}`; state `encrypting`/`copies`/`encrypted`/`decrypting`/null; job `{kind, running, done, total, bytesDone, bytesTotal, error?}`. |
+| POST | `/api/files/locks/:id/encrypt` | cookie + CSRF | `{password}`. Step 1 (or resume): encrypted copies, originals untouched. Runs in the background. |
+| POST | `/api/files/locks/:id/finish` | cookie + CSRF | `{password}`. Step 2: verify every copy, then delete originals. |
+| POST | `/api/files/locks/:id/discard` | cookie + CSRF | `{password}`. Cancel before step 2: delete the copies. |
+| POST | `/api/files/locks/:id/decrypt` | cookie + CSRF | `{password}`. Write the files back unencrypted, then delete the encrypted ones. |
 
-Locked folders appear in listings as `{name: <disguise or real name>, path: "locked:<id>", ref: "", isDir: true, lock: {id, state: "locked"}}`; anything inside them is left out of listings, search, favourites and recents, and every route that takes a path or ref inside one answers `423 LOCKED`. Unlocked ones carry `lock: {id, state: "unlocked", disguise}`, and listings inside them carry `inLock: true`.
+Locked folders appear in listings as `{name: <disguise or real name>, path: "locked:<id>", ref: "", isDir: true, lock: {id, state: "locked"}}`; anything inside them is left out of listings, search, favourites and recents, and every route that takes a path or ref inside one answers `423 LOCKED`. Unlocked ones carry `lock: {id, state: "unlocked", disguise}`, and listings inside them carry `inLock: true`. Inside an encrypted folder listings also carry `encrypted: true`; the internal `.sfm-*` and `<id>.sfm` files are never listed. Copy/move into or out of an encrypted folder answers 409 and zip downloads 400.
 | GET | `/api/files/recents` | cookie | `{items: [{path, name, isDir: false, modifiedAt?, ref}]}`, newest first, max 12, per user. |
 | POST | `/api/files/recents` | cookie + CSRF | Body `{path, modifiedAt?}`. Records an opened file. |
 | POST | `/api/files/recents/clear` | cookie + CSRF | Forget all of the user's recents. |

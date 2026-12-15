@@ -4,12 +4,14 @@ import { useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-quer
 import {
   ArrowDown, ArrowUp, ChevronRight, Clock, Copy, Download, Eye, FileArchive, FolderInput, FolderLock, FolderOpen, FolderPlus, HardDrive, Info, KeyRound, LayoutGrid, List, Lock, LockOpen, LogOut, Menu, Monitor, Moon,
   MoreHorizontal, Pencil, Play, Plus, RefreshCw, Search, Star, StarOff, Sun, Trash2, Upload, X,
+  ShieldCheck,
 } from "lucide-react";
 import { ApiError, endpoints, isLocked, type FileItem, type SortBy, type SortDir } from "../api/client";
 import { useAuth } from "../lib/auth";
 import { useTheme, type ThemePref } from "../lib/theme";
 import { forgetSealedPaths, formatBytes, formatDate, formatDateFull, pathCrumbs, pathFromState, stateFor } from "../lib/format";
 import { LockDialog, LockSettingsDialog, UnlockDialog } from "../components/LockDialogs";
+import { EncryptionDialog } from "../components/EncryptionDialog";
 import { FileIcon, fileKind } from "../components/FileIcon";
 import { GridThumb, ListThumb } from "../components/Thumb";
 import { Viewer } from "../components/Viewer";
@@ -406,7 +408,14 @@ export function BrowserPage() {
               </Button>
             </div>
           ) : (
-            <Breadcrumbs path={lockedErr ? null : path} secret={inLock} />
+            <>
+              <Breadcrumbs path={lockedErr ? null : path} secret={inLock} />
+              {inLock && listing.data?.pages[0]?.encrypted && (
+                <span className="ml-2 inline-flex shrink-0 items-center gap-1 rounded-full bg-accent-soft px-2 py-0.5 text-[11.5px] font-medium text-ink" title="Stored encrypted on the NAS">
+                  <ShieldCheck size={12} /> Encrypted
+                </span>
+              )}
+            </>
           )}
           <div className="ml-auto flex items-center gap-1.5">
             {path !== null && (
@@ -573,6 +582,7 @@ export function BrowserPage() {
           onUnlock={() => setDialog({ type: "unlock", item: menu.items[0]! })}
           onLockNow={() => void lockOneNow(menu.items[0]!)}
           onLockSettings={() => setDialog({ type: "lockSettings", item: menu.items[0]! })}
+          onEncryption={() => setDialog({ type: "encryption", item: menu.items[0]! })}
         />
       )}
 
@@ -656,6 +666,7 @@ export function BrowserPage() {
         />
       )}
       {dialog?.type === "lockSettings" && <LockSettingsDialog item={dialog.item} onDone={afterLockChange} onClose={() => setDialog(null)} />}
+      {dialog?.type === "encryption" && <EncryptionDialog item={dialog.item} onChanged={afterLockChange} onClose={() => setDialog(null)} />}
 
       {viewing && viewable.length > 0 && <Viewer items={viewable} startPath={viewing} onClose={() => setViewing(null)} />}
       <ActivityPanel />
@@ -671,7 +682,8 @@ type Dialog =
   | { type: "error"; message: string }
   | { type: "lock"; item: FileItem }
   | { type: "unlock"; item: FileItem }
-  | { type: "lockSettings"; item: FileItem };
+  | { type: "lockSettings"; item: FileItem }
+  | { type: "encryption"; item: FileItem };
 
 const MENU_BTN = "flex w-full items-center gap-2.5 rounded-md px-2.5 py-1.5 text-left text-[13px] text-ink hover:bg-surface-2 disabled:opacity-40";
 const navCls = (active: boolean) =>
@@ -963,6 +975,7 @@ function ContextMenu(p: {
   onUnlock: () => void;
   onLockNow: () => void;
   onLockSettings: () => void;
+  onEncryption: () => void;
 }) {
   const one = p.items.length === 1 ? p.items[0]! : null;
   if (one && isLocked(one)) {
@@ -1033,6 +1046,9 @@ function ContextMenu(p: {
           </button>
           <button role="menuitem" className={MENU_BTN} onClick={p.onLockSettings}>
             <KeyRound size={15} /> Lock settings…
+          </button>
+          <button role="menuitem" className={MENU_BTN} onClick={p.onEncryption}>
+            <ShieldCheck size={15} /> Encryption…
           </button>
         </>
       ) : (

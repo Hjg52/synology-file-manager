@@ -21,6 +21,8 @@ export interface Task {
   label: string;
   /** Delete tasks: what is being deleted, to drop folder locks once done. */
   paths?: string[];
+  /** Searches inside an encrypted folder: answered from its index, no DSM task. */
+  results?: { name: string; path: string; isDir: boolean; size?: number; modifiedAt?: number }[];
 }
 
 const MAX_PER_SESSION = 20;
