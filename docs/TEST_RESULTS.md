@@ -10,7 +10,7 @@
 | TypeScript (backend + frontend) | **Clean** |
 | `npm audit --omit=dev` | **0 vulnerabilities** |
 | Docker image build (linux/amd64, local) | **Builds**; container healthy with read-only root FS and `cap_drop: ALL`; logs checked for password, sid and cookie values (none found) |
-| `scripts/live-permission-test.mjs` dry run against the test fake | 21/21 checks pass (dry run only, proves the script works) |
+| `scripts/live-permission-test.mjs` dry run against the test fake | 31/31 checks pass on v0.2.1 (dry run only, proves the script works) |
 
 What the automated tests cover (against a **fake DSM** that implements the documented request/response shapes, in `backend/test/fakeDsm.ts`):
 

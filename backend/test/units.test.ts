@@ -168,15 +168,22 @@ describe("system status and security headers", () => {
   it("reports discovered DSM APIs without leaking configuration", async () => {
     const h = await makeHarness();
     try {
-      const res = await h.app.inject({ method: "GET", url: "/api/system/status" });
+      // Anonymous: only "configured" and "reachable", nothing else.
+      const anon = await h.app.inject({ method: "GET", url: "/api/system/status" });
+      expect(anon.json()).toEqual({ limited: true, configured: true, issues: [], dsm: { reachable: true } });
+      const { cookie } = await login(h, "alice", "alice-pw");
+      const res = await h.app.inject({ method: "GET", url: "/api/system/status", ...authed(cookie!) });
       const body = res.json();
       expect(body.configured).toBe(true);
+      expect(body.version).toBeDefined();
       expect(body.dsm.reachable).toBe(true);
       expect(body.dsm.missingRequired).toEqual([]);
       expect(res.body).not.toContain(h.dsm.url);
       expect(res.headers["content-security-policy"]).toContain("default-src 'self'");
       expect(res.headers["x-frame-options"]).toBeDefined();
       expect(res.headers["strict-transport-security"]).toBeDefined();
+      expect(res.headers["referrer-policy"]).toBe("no-referrer");
+      expect(res.headers["x-robots-tag"]).toContain("noindex");
     } finally {
       await h.close();
     }
@@ -186,9 +193,9 @@ describe("system status and security headers", () => {
     const h = await makeHarness();
     try {
       h.dsm.apiOverride = { "SYNO.API.Auth": { path: "entry.cgi", minVersion: 1, maxVersion: 6 } };
-      const res = await h.app.inject({ method: "GET", url: "/api/system/status" });
-      expect(res.json().dsm.missingRequired).toContain("SYNO.FileStation.List");
       const { cookie } = await login(h, "alice", "alice-pw");
+      const res = await h.app.inject({ method: "GET", url: "/api/system/status", ...authed(cookie!) });
+      expect(res.json().dsm.missingRequired).toContain("SYNO.FileStation.List");
       const list = await h.app.inject({ method: "GET", url: "/api/files/shares", ...authed(cookie!) });
       expect(list.statusCode).toBe(502);
       expect(list.json().error.code).toBe("DSM_API_UNAVAILABLE");

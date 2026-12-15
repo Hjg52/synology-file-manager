@@ -36,7 +36,7 @@ export function SetupPage() {
                 title={s.dsm.reachable ? "DSM is reachable" : "Can't reach DSM"}
                 detail={s.dsm.error}
               />
-              {s.dsm.reachable && (
+              {s.dsm.reachable && !s.limited && (
                 <Row
                   state={s.dsm.missingRequired?.length ? "bad" : "ok"}
                   title={s.dsm.missingRequired?.length ? "Some required DSM APIs are missing" : "Required DSM APIs are available"}
@@ -55,6 +55,10 @@ export function SetupPage() {
                   }
                 />
               )}
+              {s.limited ? (
+                <Row state="ok" title="More details after sign-in" detail="Version, DSM API and security details are only shown to signed-in users once setup is complete." />
+              ) : (
+              <>
               <Row
                 state={s.cookieSecure ? "ok" : "warn"}
                 title={s.cookieSecure ? "Secure cookies on" : "Secure cookies off"}
@@ -65,11 +69,13 @@ export function SetupPage() {
                 title={s.cloudflareAccess ? "Cloudflare Access tokens are verified" : "Cloudflare Access verification is off"}
                 detail={s.cloudflareAccess ? undefined : "Set CF_ACCESS_TEAM_DOMAIN and CF_ACCESS_AUD so the app rejects requests that bypass Access."}
               />
+              </>
+              )}
             </>
           )}
         </div>
         <div className="mt-4 flex items-center justify-between text-xs text-ink-3">
-          <span>{s ? `Version ${s.version}` : ""}</span>
+          <span>{s?.version ? `Version ${s.version}` : ""}</span>
           <Button size="sm" onClick={() => q.refetch()} loading={q.isFetching}>
             <RefreshCw size={14} aria-hidden /> Check again
           </Button>

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { formatBytes, pathCrumbs, pathFromRoute, routeForPath } from "./format";
+import { formatBytes, pathCrumbs, pathFromState } from "./format";
 
 describe("format helpers", () => {
   it("formats sizes", () => {
@@ -15,15 +15,11 @@ describe("format helpers", () => {
       { name: "2024", path: "/home/Photos/2024" },
     ]);
   });
-  it("round-trips awkward names through the URL", () => {
-    const p = "/home/50% off #1/a?b&c/naïve";
-    const route = routeForPath(p);
-    expect(route).not.toContain("#");
-    expect(route).not.toContain("?");
-    expect(pathFromRoute(route.replace(/^\/browse\//, ""))).toBe(p);
-  });
-  it("rejects malformed route encodings", () => {
-    expect(pathFromRoute("home/%E0%A4%A")).toBeNull();
-    expect(pathFromRoute("")).toBeNull();
+  it("reads the folder from history state, never trusting junk", () => {
+    expect(pathFromState({ path: "/home/50% off #1/naïve" })).toBe("/home/50% off #1/naïve");
+    expect(pathFromState(null)).toBeNull();
+    expect(pathFromState({ path: "home" })).toBeNull();
+    expect(pathFromState({ path: "/" })).toBeNull();
+    expect(pathFromState({ path: 42 })).toBeNull();
   });
 });

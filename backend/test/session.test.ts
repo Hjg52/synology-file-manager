@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { sessions } from "../src/db/schema.js";
-import { authed, login, makeHarness, type Harness } from "./helpers.js";
+import { authed, login, makeHarness, type Harness, listAs } from "./helpers.js";
 
 describe("session handling", () => {
   let h: Harness;
@@ -66,9 +66,10 @@ describe("session handling", () => {
   it("ends the app session when DSM reports the DSM session expired", async () => {
     const { cookie } = await login(h, "alice", "alice-pw");
     h.dsm.expireAll();
-    const res = await h.app.inject({ method: "GET", url: "/api/files/list?path=/home", ...authed(cookie!) });
+    const res = await listAs(h, cookie!, { path: "/home" });
     expect(res.statusCode).toBe(401);
     expect(res.json().error.code).toBe("SESSION_EXPIRED");
+    expect(res.headers["clear-site-data"]).toBe('"cache"');
     expect(res.cookies.find((c) => c.name === "__Host-sfm_session")?.value).toBe("");
     expect(await h.services.sessions!.count()).toBe(0);
   });

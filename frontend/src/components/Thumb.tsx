@@ -14,7 +14,7 @@ export function ListThumb({ item }: { item: FileItem }) {
   return (
     <span className="relative inline-flex h-8 w-8 shrink-0 overflow-hidden rounded-lg bg-surface-2">
       <img
-        src={endpoints.thumbUrl(item.path, "small", item.modifiedAt)}
+        src={endpoints.thumbUrl(item.ref, "small", item.modifiedAt)}
         alt=""
         loading="lazy"
         decoding="async"
@@ -34,7 +34,7 @@ export function GridThumb({ item }: { item: FileItem }) {
     <span className="relative flex aspect-[4/3] w-full items-center justify-center overflow-hidden rounded-lg bg-surface-2">
       {show && (
         <img
-          src={endpoints.thumbUrl(item.path, "medium", item.modifiedAt)}
+          src={endpoints.thumbUrl(item.ref, "medium", item.modifiedAt)}
           alt=""
           loading="lazy"
           decoding="async"

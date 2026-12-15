@@ -3,18 +3,38 @@ import { AppError } from "../errors.js";
 import type { Services } from "../app.js";
 import { DISCOVERED_APIS, SUPPORTED_VERSIONS } from "../synology/client.js";
 
-const VERSION = "0.2.0";
+const VERSION = "0.2.1";
 
 /**
- * Unauthenticated diagnostics for the setup screen. Reveals only whether the
- * app is configured and which DSM APIs are reachable; never hostnames, IPs,
+ * Diagnostics for the setup and sign-in screens. Never reveals hostnames, IPs,
  * secrets or user data.
+ *
+ * Once the app is configured, an anonymous caller only learns "configured,
+ * and DSM is (not) reachable" — enough for the sign-in screen. Version, DSM
+ * API inventory and security settings are shown only while setup is
+ * unfinished (nothing to protect yet) or to a signed-in user.
  */
 export const systemRoutes =
   (s: Services): FastifyPluginAsync =>
   async (app) => {
-    app.get("/status", async (_req, reply) => {
+    app.get("/status", async (req, reply) => {
       reply.header("cache-control", "no-store");
+      const configured = s.config.configIssues.length === 0;
+      let full = !configured;
+      if (configured && s.sessions) {
+        const lookup = await s.sessions.get(req.cookies[s.cookieName]);
+        full = lookup.status === "ok" && (!lookup.session.edgeIdentity || lookup.session.edgeIdentity === req.edgeIdentity);
+      }
+      if (!full) {
+        let reachable = false;
+        try {
+          await s.dsm?.discover();
+          reachable = Boolean(s.dsm);
+        } catch {
+          reachable = false;
+        }
+        return { limited: true, configured, issues: [], dsm: { reachable } };
+      }
       const base = {
         version: VERSION,
         configured: s.config.configIssues.length === 0,

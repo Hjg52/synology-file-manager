@@ -82,15 +82,26 @@ class Client {
     if (r.status === 200) this.csrf = r.data.csrfToken;
     return r;
   }
+  /**
+   * Download links carry session-bound refs, not paths. A ref is not a
+   * permission (DSM still decides), so the simplest way to get one for any
+   * path is to record it as recently opened and read it back.
+   */
+  async refFor(path) {
+    await this.req("POST", "/api/files/recents", { path });
+    const r = await this.req("GET", "/api/files/recents");
+    return r.data?.items?.find((i) => i.path === path)?.ref ?? "missing";
+  }
+  list(path) {
+    return this.req("POST", "/api/files/list", { path });
+  }
 }
 
 console.log(`\nApp: ${base}\n`);
 const status = await new Client().req("GET", "/api/system/status");
 record("App reachable and configured", status.status === 200 && status.data.configured, status.data?.issues?.join("; "));
 record("DSM reachable from the container", status.data?.dsm?.reachable === true, status.data?.dsm?.error ?? "");
-if (status.data?.dsm?.apis) {
-  for (const a of status.data.dsm.apis.filter((x) => x.requiredNow)) record(`DSM exposes ${a.name}`, a.available, a.available ? `using v${a.usedVersion}, DSM max v${a.maxVersion}` : "");
-}
+record("Anonymous status reveals no details", status.data?.limited === true && !status.data?.version && !status.data?.dsm?.apis);
 
 // --- Failed login ------------------------------------------------------------
 const anon = new Client();
@@ -107,17 +118,21 @@ const bodyText = JSON.stringify(loginA.data);
 record("Login response contains no DSM sid", !/"sid"/.test(bodyText));
 const sharesA = await a.req("GET", "/api/files/shares");
 record("Account A lists shared folders", sharesA.status === 200, `${sharesA.data?.items?.length ?? 0} shares: ${sharesA.data?.items?.map((s) => s.name).join(", ")}`);
-const listA = await a.req("GET", `/api/files/list?path=${encodeURIComponent(args["restricted-path"])}`);
+const fullStatus = await a.req("GET", "/api/system/status");
+for (const x of (fullStatus.data?.dsm?.apis ?? []).filter((x) => x.requiredNow)) record(`DSM exposes ${x.name}`, x.available, x.available ? `using v${x.usedVersion}, DSM max v${x.maxVersion}` : "");
+const listA = await a.list(args["restricted-path"]);
 record("Account A can open the restricted path", listA.status === 200, listA.data?.error?.code ?? `${listA.data?.total} items`);
+const refA = args.file ? await a.refFor(args.file) : null;
 if (args.file) {
-  const dl = await a.req("GET", `/api/files/download?path=${encodeURIComponent(args.file)}`);
+  record("Download links don't contain the file name", !refA.includes(args.file.split("/").pop()));
+  const dl = await a.req("GET", `/api/files/download?r=${encodeURIComponent(refA)}`);
   record("Account A downloads a permitted file", dl.status === 200 && dl.data.byteLength >= 0, `${dl.data.byteLength ?? "?"} bytes, ${dl.headers.get("content-disposition")}`);
-  const ranged = await fetch(`${base}/api/files/download?path=${encodeURIComponent(args.file)}`, { headers: { cookie: a.cookie, range: "bytes=0-0" } });
+  const ranged = await fetch(`${base}/api/files/download?r=${encodeURIComponent(refA)}`, { headers: { cookie: a.cookie, range: "bytes=0-0", ...(args["cf-token"] ? { "cf-access-jwt-assertion": args["cf-token"] } : {}) } });
   // Informational only: decides how phase 4 video seeking is built.
   console.log(`INFO  Range requests: ${ranged.status === 206 ? "supported by DSM (HTTP 206)" : `not honoured (HTTP ${ranged.status})`}`);
   await ranged.arrayBuffer().catch(() => {});
 }
-const trav = await a.req("GET", `/api/files/list?path=${encodeURIComponent(args["restricted-path"] + "/../")}`);
+const trav = await a.list(args["restricted-path"] + "/../");
 record("Path traversal is rejected", trav.status === 400);
 
 // --- Account B ---------------------------------------------------------------
@@ -127,11 +142,14 @@ const loginB = await b.login(userB, await ask(`Password for ${userB}: `, true));
 record("Account B signs in", loginB.status === 200, loginB.data?.error?.code ?? "");
 const sharesB = await b.req("GET", "/api/files/shares");
 record("Account B lists shared folders", sharesB.status === 200, `${sharesB.data?.items?.length ?? 0} shares: ${sharesB.data?.items?.map((s) => s.name).join(", ")}`);
-const listB = await b.req("GET", `/api/files/list?path=${encodeURIComponent(args["restricted-path"])}`);
+const listB = await b.list(args["restricted-path"]);
 record("Account B is DENIED the restricted path by DSM", listB.status === 403 || listB.status === 404, `HTTP ${listB.status} ${listB.data?.error?.code ?? ""}`);
 if (args.file && args.file.startsWith(args["restricted-path"])) {
-  const dlB = await b.req("GET", `/api/files/download?path=${encodeURIComponent(args.file)}`);
-  record("Account B is DENIED downloading A's file", dlB.status === 403 || dlB.status === 404, `HTTP ${dlB.status}`);
+  const replay = await b.req("GET", `/api/files/download?r=${encodeURIComponent(refA)}`);
+  record("Account B can't use Account A's download link", replay.status === 400, `HTTP ${replay.status}`);
+  const dlB = await b.req("GET", `/api/files/download?r=${encodeURIComponent(await b.refFor(args.file))}`);
+  record("Account B is DENIED downloading A's file by DSM", dlB.status === 403 || dlB.status === 404, `HTTP ${dlB.status}`);
+  await b.req("POST", "/api/files/recents/clear", {});
 }
 
 // --- Session isolation & logout ------------------------------------------------

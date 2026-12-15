@@ -63,7 +63,7 @@ export const authRoutes =
           userAgent: req.headers["user-agent"],
           ip: req.ip,
         });
-        setSessionCookie(reply, s.cookieName, session.id, s.config.COOKIE_SECURE, s.config.SESSION_ABSOLUTE_HOURS * 3600);
+        setSessionCookie(reply, s.cookieName, session.id, s.config.COOKIE_SECURE);
         s.audit.record({ event: "login", outcome: "success", username: body.username, ip: req.ip });
         return {
           authenticated: true,

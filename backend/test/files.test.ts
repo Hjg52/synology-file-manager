@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { authed, login, makeHarness, type Harness } from "./helpers.js";
+import { authed, listAs, login, makeHarness, withRef, type Harness } from "./helpers.js";
 
 /**
  * These tests check that the app (a) always uses the *caller's own* DSM
@@ -19,10 +19,12 @@ describe("File Station access", () => {
   afterEach(async () => h.close());
 
   it("requires a session for file APIs", async () => {
-    for (const url of ["/api/files/shares", "/api/files/list?path=/home", "/api/files/download?path=/home/todo.txt", "/api/files/info"]) {
+    for (const url of ["/api/files/shares", withRef(h, undefined, "/api/files/download?path=/home/todo.txt"), "/api/files/info", "/api/files/recents"]) {
       const res = await h.app.inject({ method: "GET", url });
       expect(res.statusCode, url).toBe(401);
     }
+    const list = await h.app.inject({ method: "POST", url: "/api/files/list", headers: { "x-csrf-token": "x" }, payload: { path: "/home" } });
+    expect(list.statusCode).toBe(401);
   });
 
   it("rejects a forged session cookie", async () => {
@@ -47,7 +49,7 @@ describe("File Station access", () => {
   });
 
   it("lists folder contents with normalised metadata", async () => {
-    const res = await h.app.inject({ method: "GET", url: "/api/files/list?path=/home&sortBy=mtime&sortDir=desc", ...authed(alice) });
+    const res = await listAs(h, alice, { path: "/home", sortBy: "mtime", sortDir: "desc" });
     expect(res.statusCode).toBe(200);
     const body = res.json();
     expect(body.total).toBe(2);
@@ -60,25 +62,25 @@ describe("File Station access", () => {
   });
 
   it("surfaces DSM's denial when a user opens a share they can't access", async () => {
-    const res = await h.app.inject({ method: "GET", url: "/api/files/list?path=/docs", ...authed(bob) });
+    const res = await listAs(h, bob, { path: "/docs" });
     expect(res.statusCode).toBe(403);
     expect(res.json().error.code).toBe("FORBIDDEN");
     // Alice, who has access, succeeds on the same path.
-    const ok = await h.app.inject({ method: "GET", url: "/api/files/list?path=/docs", ...authed(alice) });
+    const ok = await listAs(h, alice, { path: "/docs" });
     expect(ok.statusCode).toBe(200);
   });
 
   it("rejects path traversal before it reaches DSM", async () => {
     h.dsm.requests.length = 0;
     for (const p of ["/home/../docs", "home", "/home/./x", "/home\\..\\docs", "/home/%00", "/home//docs", "/"]) {
-      const res = await h.app.inject({ method: "GET", url: `/api/files/list?path=${encodeURIComponent(p === "/home/%00" ? "/home/\u0000" : p)}`, ...authed(bob) });
+      const res = await listAs(h, bob, { path: p === "/home/%00" ? "/home/\u0000" : p });
       expect(res.statusCode, p).toBe(400);
     }
     expect(h.dsm.requests.filter((r) => r.params.get("method") === "list")).toHaveLength(0);
   });
 
   it("streams a permitted file as a forced download with only safe headers", async () => {
-    const res = await h.app.inject({ method: "GET", url: "/api/files/download?path=/home/todo.txt", ...authed(alice) });
+    const res = await h.app.inject({ method: "GET", url: withRef(h, alice, "/api/files/download?path=/home/todo.txt"), ...authed(alice) });
     expect(res.statusCode).toBe(200);
     expect(res.body).toBe("buy milk\n\n");
     expect(res.headers["content-disposition"]).toBe(`attachment; filename="todo.txt"; filename*=UTF-8''todo.txt`);
@@ -87,12 +89,12 @@ describe("File Station access", () => {
   });
 
   it("refuses to download a file DSM denies", async () => {
-    const res = await h.app.inject({ method: "GET", url: "/api/files/download?path=/docs/report.pdf", ...authed(bob) });
+    const res = await h.app.inject({ method: "GET", url: withRef(h, bob, "/api/files/download?path=/docs/report.pdf"), ...authed(bob) });
     expect(res.statusCode).toBe(403);
   });
 
   it("returns 404 for a missing file", async () => {
-    const res = await h.app.inject({ method: "GET", url: "/api/files/download?path=/home/missing.txt", ...authed(alice) });
+    const res = await h.app.inject({ method: "GET", url: withRef(h, alice, "/api/files/download?path=/home/missing.txt"), ...authed(alice) });
     expect(res.statusCode).toBe(404);
   });
 });

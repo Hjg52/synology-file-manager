@@ -13,6 +13,15 @@ interface AuthState {
 
 const Ctx = createContext<AuthState | null>(null);
 
+/** Older versions kept recently opened file names in browser storage; remove them. */
+function forgetLegacyBrowserData() {
+  try {
+    for (const k of Object.keys(localStorage)) if (k.startsWith("recent:")) localStorage.removeItem(k);
+  } catch {
+    /* storage unavailable */
+  }
+}
+
 export function AuthProvider({ children }: { children: ReactNode }) {
   const qc = useQueryClient();
   const [status, setStatus] = useState<AuthState["status"]>("loading");
@@ -33,11 +42,14 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       setNotice(msg);
       setStatus("anonymous");
       qc.clear();
+      // Forget the folder this tab was showing.
+      window.history.replaceState(null, "");
     },
     [qc],
   );
 
   useEffect(() => {
+    forgetLegacyBrowserData();
     endpoints
       .session()
       .then((s) => (s.authenticated ? signedIn(s) : reset(s.expired ? "Your session expired. Sign in again to continue." : undefined)))

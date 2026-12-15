@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Link, useNavigate, useParams } from "react-router-dom";
+import { Link, useLocation, useNavigate } from "react-router-dom";
 import { useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   ArrowDown, ArrowUp, ChevronRight, Clock, Copy, Download, Eye, FileArchive, FolderInput, FolderOpen, FolderPlus, HardDrive, Info, LayoutGrid, List, LogOut, Menu, Monitor, Moon,
@@ -8,7 +8,7 @@ import {
 import { ApiError, endpoints, type FileItem, type SortBy, type SortDir } from "../api/client";
 import { useAuth } from "../lib/auth";
 import { useTheme, type ThemePref } from "../lib/theme";
-import { formatBytes, formatDate, formatDateFull, pathCrumbs, pathFromRoute, routeForPath } from "../lib/format";
+import { formatBytes, formatDate, formatDateFull, pathCrumbs, pathFromState } from "../lib/format";
 import { FileIcon, fileKind } from "../components/FileIcon";
 import { GridThumb, ListThumb } from "../components/Thumb";
 import { Viewer } from "../components/Viewer";
@@ -22,9 +22,14 @@ const PAGE = 200;
 type View = "list" | "grid";
 
 export function BrowserPage() {
-  const params = useParams();
-  const path = pathFromRoute(params["*"]);
-  const navigate = useNavigate();
+  // The current folder lives in this tab's history entry (history.state), not
+  // in the URL: the address bar always shows /browse, so folder names never
+  // reach browser history, synced history, autocomplete or screenshots of the
+  // address bar. Back/forward and reload still work.
+  const location = useLocation();
+  const path = pathFromState(location.state);
+  const routerNavigate = useNavigate();
+  const navigate = useCallback((p: string | null) => routerNavigate("/browse", { state: p ? { path: p } : null, replace: false }), [routerNavigate]);
   const qc = useQueryClient();
   const activity = useActivity();
   const [navOpen, setNavOpen] = useState(false);
@@ -98,7 +103,7 @@ export function BrowserPage() {
 
   const open = useCallback(
     (item: FileItem) => {
-      if (item.isDir) return navigate(routeForPath(item.path));
+      if (item.isDir) return navigate(item.path);
       pushRecent(item);
       if (mediaKind(item.name, item.isDir)) setViewing(item.path);
       else download(item);
@@ -135,7 +140,7 @@ export function BrowserPage() {
   const refreshList = () => qc.invalidateQueries({ queryKey: ["list"] });
   const downloadItems = (list: FileItem[]) => {
     if (list.length === 1 && !list[0]!.isDir) return download(list[0]!);
-    navigateTo(endpoints.archiveUrl(list.map((i) => i.path)));
+    navigateTo(endpoints.archiveUrl(list.map((i) => i.ref)));
   };
   const toggleFavourite = async (item: FileItem) => {
     if (favPaths.has(item.path)) await endpoints.removeFavourite(item.path);
@@ -215,7 +220,7 @@ export function BrowserPage() {
       } else if (e.key === "Backspace" && path && !search) {
         e.preventDefault();
         const parent = path.slice(0, path.lastIndexOf("/"));
-        navigate(parent ? routeForPath(parent) : "/browse");
+        navigate(parent || null);
       } else if (e.key === "i" && idx >= 0) {
         setDetails(items[idx]!);
       } else if ((e.key === "Delete" || (e.key === "Backspace" && e.metaKey)) && selection.length && !atRoot) {
@@ -273,7 +278,7 @@ export function BrowserPage() {
         aria-label="Navigation"
       >
         <div className="flex h-14 items-center justify-between px-4">
-          <Link to="/browse" aria-label="All folders">
+          <Link replace={false} to="/browse" aria-label="All folders">
             <Logo />
           </Link>
           <IconButton label="Close menu" className="md:hidden" onClick={() => setNavOpen(false)}>
@@ -281,7 +286,7 @@ export function BrowserPage() {
           </IconButton>
         </div>
         <nav className="flex-1 overflow-y-auto px-2 pb-4">
-          <Link to="/browse" className={navCls(path === null && !search)}>
+          <Link replace={false} to="/browse" className={navCls(path === null && !search)}>
             <HardDrive size={16} strokeWidth={1.75} aria-hidden /> All folders
           </Link>
           <p className="mb-1 mt-5 px-2.5 text-xs font-medium text-ink-3">Shared folders</p>
@@ -293,7 +298,7 @@ export function BrowserPage() {
             </div>
           )}
           {shares.data?.items.map((s) => (
-            <Link key={s.path} to={routeForPath(s.path)} className={navCls(currentShare === s.name)}>
+            <Link key={s.path} replace={false} to="/browse" state={{ path: s.path }} className={navCls(currentShare === s.name)}>
               <FileIcon name={s.name} isDir size="sm" />
               <span className="truncate">{s.name}</span>
             </Link>
@@ -308,7 +313,7 @@ export function BrowserPage() {
                   key={f.path}
                   className={`${navCls(f.isDir && path === f.path)} w-full`}
                   title={f.path}
-                  onClick={() => (f.isDir ? navigate(routeForPath(f.path)) : open({ name: f.name, path: f.path, isDir: false }))}
+                  onClick={() => (f.isDir ? navigate(f.path) : open({ name: f.name, path: f.path, ref: f.ref, isDir: false }))}
                 >
                   <Star size={15} strokeWidth={1.75} className="shrink-0 text-accent" aria-hidden />
                   <span className="truncate">{f.name}</span>
@@ -504,7 +509,7 @@ export function BrowserPage() {
           onMove={() => setDialog({ type: "transfer", mode: "move", items: menu.items })}
           onDelete={() => setDialog({ type: "delete", items: menu.items })}
           onFavourite={() => void toggleFavourite(menu.items[0]!)}
-          onShowInFolder={search ? () => navigate(routeForPath(parentOf(menu.items[0]!.path))) : undefined}
+          onShowInFolder={search ? () => navigate(parentOf(menu.items[0]!.path)) : undefined}
         />
       )}
 
@@ -593,27 +598,25 @@ const navCls = (active: boolean) =>
   `flex h-9 items-center gap-2.5 rounded-lg px-2.5 text-left text-[13.5px] ${active ? "bg-accent-soft font-medium text-ink" : "text-ink-2 hover:bg-surface-2 hover:text-ink"}`;
 const parentOf = (p: string) => p.slice(0, p.lastIndexOf("/"));
 
-/** Recently opened files, kept in this browser only. */
+/**
+ * Recently opened files, kept per user on the server (not in browser storage,
+ * so names don't stay behind on a shared computer after sign-out).
+ */
 function useRecents(): [FileItem[], (i: FileItem) => void] {
-  const { username } = useAuth();
-  const key = `recent:${username ?? ""}`;
-  const [list, setList] = useState<FileItem[]>(() => {
-    try {
-      return (JSON.parse(localStorage.getItem(key) ?? "[]") as FileItem[]).slice(0, 12);
-    } catch {
-      return [];
-    }
-  });
+  const qc = useQueryClient();
+  const q = useQuery({ queryKey: ["recents"], queryFn: endpoints.recents, staleTime: 60_000 });
   const push = useCallback(
-    (i: FileItem) =>
-      setList((l) => {
-        const next = [{ name: i.name, path: i.path, isDir: false, modifiedAt: i.modifiedAt }, ...l.filter((x) => x.path !== i.path)].slice(0, 12);
-        localStorage.setItem(key, JSON.stringify(next));
-        return next;
-      }),
-    [key],
+    (i: FileItem) => {
+      // Optimistic: show it at the top straight away.
+      qc.setQueryData<{ items: FileItem[] }>(["recents"], (d) => ({ items: [{ ...i, isDir: false }, ...(d?.items ?? []).filter((x) => x.path !== i.path)].slice(0, 12) }));
+      void endpoints
+        .addRecent(i.path, i.modifiedAt)
+        .catch(() => undefined)
+        .finally(() => void qc.invalidateQueries({ queryKey: ["recents"] }));
+    },
+    [qc],
   );
-  return [list, push];
+  return [q.data?.items ?? [], push];
 }
 
 function navigateTo(url: string) {
@@ -672,7 +675,7 @@ function download(item: FileItem) {
   // A plain navigation: the browser streams the file straight to disk, so
   // large files never sit in page memory. The cookie authorises it.
   const a = document.createElement("a");
-  a.href = endpoints.downloadUrl(item.path);
+  a.href = endpoints.downloadUrl(item.ref);
   a.rel = "noopener";
   document.body.appendChild(a);
   a.click();
@@ -685,7 +688,7 @@ function Breadcrumbs({ path }: { path: string | null }) {
   const crumbs = path ? pathCrumbs(path) : [];
   return (
     <nav aria-label="Breadcrumb" className="flex min-w-0 items-center text-[13.5px]">
-      <Link to="/browse" className={`shrink-0 rounded-md px-1.5 py-1 ${crumbs.length ? "text-ink-2 hover:bg-surface-2 hover:text-ink" : "font-medium text-ink"}`}>
+      <Link replace={false} to="/browse" className={`shrink-0 rounded-md px-1.5 py-1 ${crumbs.length ? "text-ink-2 hover:bg-surface-2 hover:text-ink" : "font-medium text-ink"}`}>
         All folders
       </Link>
       {crumbs.map((c, i) => {
@@ -700,7 +703,7 @@ function Breadcrumbs({ path }: { path: string | null }) {
                 {c.name}
               </span>
             ) : (
-              <Link to={routeForPath(c.path)} className="truncate rounded-md px-1.5 py-1 text-ink-2 hover:bg-surface-2 hover:text-ink">
+              <Link replace={false} to="/browse" state={{ path: c.path }} className="truncate rounded-md px-1.5 py-1 text-ink-2 hover:bg-surface-2 hover:text-ink">
                 {c.name}
               </Link>
             )}
@@ -969,7 +972,7 @@ function DetailsPanel({ item, favourite, onFavourite, onClose }: { item: FileIte
         ))}
       </dl>
       {item.access && <p className="mt-4 text-xs text-ink-3">Access is decided by DSM each time you act.</p>}
-      <Button className="mt-5 w-full" onClick={() => (item.isDir ? navigateTo(endpoints.archiveUrl([item.path])) : download(item))}>
+      <Button className="mt-5 w-full" onClick={() => (item.isDir ? navigateTo(endpoints.archiveUrl([item.ref])) : download(item))}>
         {item.isDir ? <FileArchive size={15} /> : <Download size={15} />} {item.isDir ? "Download as zip" : "Download"}
       </Button>
     </aside>
@@ -1026,7 +1029,7 @@ function ErrorState({ error, onRetry }: { error: ApiError; onRetry: () => void }
       <p className="font-medium">{title}</p>
       <p className="mt-1 max-w-sm text-sm text-ink-2">{error.message}</p>
       <div className="mt-5 flex gap-2">
-        <Link to="/browse">
+        <Link replace={false} to="/browse">
           <Button>All folders</Button>
         </Link>
         {error.code !== "FORBIDDEN" && error.code !== "NOT_FOUND" && (

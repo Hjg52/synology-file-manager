@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { Readable } from "node:stream";
 import { byteSlice } from "../src/security/byteSlice.js";
 import { parseRange, inlineType } from "../src/security/media.js";
-import { authed, login, makeHarness, type Harness } from "./helpers.js";
+import { login, makeHarness, withRef, type Harness } from "./helpers.js";
 
 describe("media streaming and thumbnails", () => {
   let h: Harness;
@@ -16,7 +16,7 @@ describe("media streaming and thumbnails", () => {
   afterEach(async () => h.close());
 
   const get = (url: string, cookie: string, headers: Record<string, string> = {}) =>
-    h.app.inject({ method: "GET", url, cookies: { "__Host-sfm_session": cookie }, headers });
+    h.app.inject({ method: "GET", url: withRef(h, cookie, url), cookies: { "__Host-sfm_session": cookie }, headers });
 
   it("streams a video inline with a safe, allow-listed content type", async () => {
     const res = await get("/api/files/stream?path=/media/clip.mp4", alice);
@@ -62,8 +62,8 @@ describe("media streaming and thumbnails", () => {
   it("enforces DSM permissions on streams and thumbnails", async () => {
     expect((await get("/api/files/stream?path=/media/clip.mp4", bob)).statusCode).toBe(403);
     expect((await get("/api/files/thumb?path=/media/photo.jpg", bob)).statusCode).toBe(403);
-    expect((await h.app.inject({ method: "GET", url: "/api/files/stream?path=/media/clip.mp4" })).statusCode).toBe(401);
-    expect((await h.app.inject({ method: "GET", url: "/api/files/thumb?path=/media/photo.jpg" })).statusCode).toBe(401);
+    expect((await h.app.inject({ method: "GET", url: withRef(h, undefined, "/api/files/stream?path=/media/clip.mp4") })).statusCode).toBe(401);
+    expect((await h.app.inject({ method: "GET", url: withRef(h, undefined, "/api/files/thumb?path=/media/photo.jpg") })).statusCode).toBe(401);
   });
 
   it("serves DSM thumbnails as JPEG with a private cache", async () => {

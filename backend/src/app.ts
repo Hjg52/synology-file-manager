@@ -76,6 +76,10 @@ export async function buildApp(deps: AppDeps): Promise<{ app: FastifyInstance; s
     trustProxy: config.trustProxy as boolean | string[],
     bodyLimit: 64 * 1024,
     requestIdHeader: false,
+    // Fastify's built-in request log records the full URL (query string
+    // included). We log our own line below with the route pattern only, so
+    // no file or folder name can end up in the container logs.
+    disableRequestLogging: true,
   });
 
   const db = deps.db ?? openDb(join(config.DATA_DIR, "app.db"));
@@ -138,7 +142,16 @@ export async function buildApp(deps: AppDeps): Promise<{ app: FastifyInstance; s
     },
     strictTransportSecurity: config.COOKIE_SECURE ? { maxAge: 15552000, includeSubDomains: false } : false,
     crossOriginEmbedderPolicy: false,
-    referrerPolicy: { policy: "same-origin" },
+    referrerPolicy: { policy: "no-referrer" },
+  });
+  app.addHook("onSend", async (_req, reply, payload) => {
+    // Private app: ask any crawler that somehow gets here not to index it.
+    reply.header("x-robots-tag", "noindex, nofollow, noarchive");
+    return payload;
+  });
+  app.addHook("onResponse", async (req, reply) => {
+    // Route pattern (e.g. /api/files/download), never the raw URL.
+    req.log.info({ method: req.method, route: req.routeOptions.url ?? "(unmatched)", status: reply.statusCode, ms: Math.round(reply.elapsedTime) }, "request");
   });
   await app.register(rateLimit, { global: false });
 
@@ -246,10 +259,14 @@ function expectedOrigin(req: FastifyRequest, configured: string | null): string 
   return `${req.protocol}://${req.host}`;
 }
 
-export function setSessionCookie(reply: FastifyReply, name: string, value: string, secure: boolean, maxAgeSec: number): void {
-  reply.setCookie(name, value, { httpOnly: true, secure, sameSite: "strict", path: "/", maxAge: maxAgeSec });
+export function setSessionCookie(reply: FastifyReply, name: string, value: string, secure: boolean): void {
+  // A browser-session cookie (no Max-Age): it goes when the browser closes.
+  // The server still enforces the idle and absolute limits on its own.
+  reply.setCookie(name, value, { httpOnly: true, secure, sameSite: "strict", path: "/" });
 }
 
 export function clearSessionCookie(reply: FastifyReply, name: string, secure: boolean): void {
   reply.clearCookie(name, { httpOnly: true, secure, sameSite: "strict", path: "/" });
+  // Drop cached thumbnails/media from this browser when a session ends.
+  reply.header("clear-site-data", '"cache"');
 }
