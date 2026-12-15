@@ -70,12 +70,7 @@ export function Field({ label, htmlFor, children, hint }: { label: string; htmlF
 export function Logo({ className = "" }: { className?: string }) {
   return (
     <span className={`inline-flex items-center gap-2.5 ${className}`}>
-      <svg width="26" height="26" viewBox="0 0 32 32" aria-hidden>
-        <rect x="3" y="5" width="26" height="22" rx="5" fill="var(--accent)" />
-        <rect x="8" y="11" width="16" height="2.5" rx="1.25" fill="var(--accent-ink)" />
-        <rect x="8" y="16" width="16" height="2.5" rx="1.25" fill="var(--accent-ink)" opacity=".7" />
-        <circle cx="22" cy="22" r="1.6" fill="var(--accent-ink)" />
-      </svg>
+      <img src="/favicon.svg" width="26" height="26" alt="" aria-hidden className="rounded-[7px]" />
       <span className="text-[15px] font-semibold tracking-tight text-ink">Files</span>
     </span>
   );

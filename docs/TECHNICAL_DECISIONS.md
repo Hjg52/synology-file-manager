@@ -116,3 +116,6 @@ On the DS223, step 1 failed on a 7.7 GB photo/video folder with `UND_ERR_RES_CON
 
 ### TD-027 Folder closed to everyone while it is converted (2026-12-15)
 Harry asked that nobody can open or change a folder while it is being encrypted or decrypted. While a step runs, every route that takes a path refuses (503 BUSY) anything at or inside that folder, for every account and device, and anything that contains it (zip, copy, move, delete, rename of a parent). Listings and search leave out everything inside it; the folder itself still shows in its parent. The conversion job itself talks to File Station directly, so it is unaffected. Limit: this covers the app only. DSM File Station, SMB, Synology Photos and other DSM apps can still reach the folder; blocking them would need the app to change DSM permissions with an admin session, which the design rules out. If other DSM users can see the folder, set their permission to "No access" in DSM (Control Panel > Shared Folder) for the duration.
+
+### TD-028 Custom app icon (2026-12-15)
+Harry asked for a more custom icon. New artwork: an amber folder with a keyhole on a deep teal gradient (`icon.svg`, PNGs at 180/192/512, maskable art inside the safe zone). The same art is the favicon and the in-app logo; theme colour `#0F4C55`. The app name stays "Files".
