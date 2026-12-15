@@ -92,7 +92,7 @@ export interface PasskeyInfo {
   createdAt: number;
   lastUsedAt: number | null;
 }
-type Assertion = { response: unknown; prf?: string; diag?: string; keySource?: "prf" | "device" };
+type Assertion = { response: unknown; prf?: string; diag?: string; keySource?: "prf" | "device"; pin?: string };
 
 export interface SystemStatus {
   /** True when the server withheld details because nobody is signed in. */

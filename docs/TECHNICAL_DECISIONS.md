@@ -151,3 +151,5 @@ Harry's passkey provider is Bitwarden on iOS, which gives websites no PRF output
 
 Mitigations added with it (Harry asked to secure it further): a passkey whose secret fails to unlock 5 times in a row (right passkey, wrong key, i.e. guessing or a copied key that doesn't match) is deleted; browser-key passkeys need a password + code sign-in on that device after 30 days unused (PRF passkeys: 90); panic still cuts off every device. On a non-jailbroken iPhone, iOS keeps each app's and each home-screen web app's storage sandboxed, and the strict CSP (no inline or third-party scripts) limits what page script could use the key.
 
+PIN (Harry's choice, same day): browser-key passkeys also need a 4-6 digit PIN at set-up and at every sign-in. The PIN goes to the server with the sign-in, is stretched with scrypt (N=2^15, salt = credential id) and mixed into the key: HKDF(browser secret ‖ SESSION_SECRET key ‖ scrypt(PIN)). It is never stored, so the browser's key alone, or the database plus `.env` alone, can't open the NAS password; a wrong PIN fails to decrypt and counts towards the 5-strike deletion, so it can't be guessed online either.
+
