@@ -14,7 +14,7 @@ export function ActivityPanel() {
   const failed = items.filter((a) => a.state === "error" || a.state === "conflict").length;
   const heading = active ? `${active} in progress` : failed ? `${failed} need${failed === 1 ? "s" : ""} attention` : "All done";
   return (
-    <section className="fixed bottom-3 right-3 z-50 w-[min(24rem,calc(100vw-1.5rem))] overflow-hidden rounded-xl border border-line bg-surface shadow-pop" aria-label="Activity">
+    <section className="fixed bottom-[calc(0.75rem+env(safe-area-inset-bottom))] right-3 z-50 w-[min(24rem,calc(100vw-1.5rem))] overflow-hidden rounded-xl border border-line bg-surface shadow-pop" aria-label="Activity">
       <header className="flex h-11 items-center gap-2 border-b border-line pl-4 pr-2">
         <p className="text-[13.5px] font-medium" aria-live="polite">
           {heading}
