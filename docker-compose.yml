@@ -6,7 +6,9 @@ services:
   files:
     build:
       context: .
-      dockerfile: docker/Dockerfile
+      # scripts/update-nas.sh sets SFM_DOCKERFILE=docker/Dockerfile.bundle (prebuilt, fast).
+      # Default: build from source (slow on a DS223).
+      dockerfile: ${SFM_DOCKERFILE:-docker/Dockerfile}
     image: synology-file-manager:latest
     container_name: synology-file-manager
     restart: unless-stopped

@@ -12,3 +12,6 @@ data/
 *.log
 .DS_Store
 .vite/
+
+# Prebuilt app downloaded by scripts/update-nas.sh
+bundle/*.tar.gz

@@ -1,0 +1,28 @@
+# syntax=docker/dockerfile:1.7
+# Runtime-only image from the prebuilt bundle that CI publishes on every push
+# to main (GitHub release "nas-latest", asset sfm-bundle.tar.gz).
+#
+# Used by scripts/update-nas.sh so the DS223 never runs `npm ci` or a build:
+# those took many minutes and could stall on 2 GB of RAM. The bundle holds
+# only compiled JavaScript and pure-JS production dependencies (no native
+# add-ons), so the same bundle runs on arm64 and amd64.
+# docker/Dockerfile (build from source) is still available.
+
+ARG NODE_IMAGE=node:24-alpine
+FROM ${NODE_IMAGE}
+ENV NODE_ENV=production \
+    HOST=0.0.0.0 \
+    PORT=8080 \
+    DATA_DIR=/data \
+    STATIC_DIR=/app/public
+WORKDIR /app
+# ADD extracts a local .tar.gz: dist/, migrations/, public/, node_modules/, package.json
+ADD bundle/sfm-bundle.tar.gz /app/
+RUN test -f /app/dist/index.js || (echo "bundle/sfm-bundle.tar.gz is missing or incomplete; run scripts/update-nas.sh" >&2; exit 1) \
+ && mkdir -p /data && chown node:node /data
+USER node
+EXPOSE 8080
+VOLUME ["/data"]
+HEALTHCHECK --interval=30s --timeout=5s --start-period=15s --retries=3 \
+  CMD node -e "fetch('http://127.0.0.1:'+(process.env.PORT||8080)+'/healthz').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"
+CMD ["node", "--enable-source-maps", "dist/index.js"]

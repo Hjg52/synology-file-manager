@@ -20,7 +20,7 @@ WORKDIR /src
 COPY package.json package-lock.json ./
 COPY backend/package.json backend/
 COPY frontend/package.json frontend/
-RUN npm ci --omit=dev --no-audit --no-fund -w backend --include-workspace-root=false \
+RUN npm ci --omit=dev --omit=peer --ignore-scripts --no-audit --no-fund -w backend --include-workspace-root=false \
  && npm cache clean --force
 
 # ---- 3. Runtime ------------------------------------------------------------

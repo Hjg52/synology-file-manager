@@ -33,11 +33,13 @@ Then in Access > Applications, add a self-hosted application for `files.<your-do
 sudo sh /volume1/docker/synology-file-manager/scripts/update-nas.sh
 ```
 
-It asks for a GitHub token with read access to the private repo (fine-grained, *Contents: read*), downloads `main`, replaces the code folders while keeping `.env`, then runs `docker compose -p file-access down` and `up -d --build` and shows the last log lines. The token isn't saved or shown. Override `APP_DIR`, `PROJECT` or `REF` with environment variables if yours differ. (A copy saved outside `scripts/`, such as `update.sh` in the app folder, is never touched by the update.)
+It asks for a GitHub token with read access to the private repo (fine-grained, *Contents: read*). It downloads the **prebuilt app** that CI publishes for the latest `main` (GitHub release `nas-latest`, asset `sfm-bundle.tar.gz`) plus the matching repo files, keeps `.env`, builds a runtime-only image with `docker/Dockerfile.bundle` (seconds, no `npm install` on the NAS), then restarts the container. The old container keeps serving until the new image is ready. The token isn't saved or shown. Override `APP_DIR` or `PROJECT` with environment variables if yours differ. A copy saved outside the repo's folders (such as `update.sh` in the app folder) is never touched by the update.
+
+Why prebuilt: building from source on a DS223 (2 GB RAM, slow disk) runs two `npm ci` installs in parallel and can take 10+ minutes or stall. After a push, wait for the GitHub Actions run to finish (about 3 minutes) before updating.
 
 **By hand:**
 1. Update the code in the project folder (`sudo git pull`, or copy a fresh ZIP from GitHub over it, keeping `.env`).
-2. Rebuild **under the same project name Container Manager uses** (shown in Container Manager > Project, e.g. `file-access`):
+2. Rebuild from source (slow on a DS223) **under the same project name Container Manager uses** (shown in Container Manager > Project, e.g. `file-access`):
    ```
    cd /volume1/docker/synology-file-manager
    sudo docker compose -p <project-name> up -d --build
