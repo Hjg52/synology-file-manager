@@ -4,7 +4,8 @@
 
 | Threat | Control |
 |---|---|
-| Stolen DSM password via the app | Password is forwarded once to DSM over POST and never stored or logged (pino redaction + tests asserting it never reaches DB/logs). |
+| Stolen DSM password via the app | Password is forwarded once to DSM over POST and never logged (pino redaction + tests). It is stored only if the user sets up a passkey, and then only encrypted under a key derived from the passkey's PRF output plus `SESSION_SECRET`; the PRF output is never stored, so the database (even with the `.env`) can't be opened without the passkey (TD-031). |
+| Passkey sign-in | WebAuthn with user verification required (Face ID / Touch ID / PIN), origin and RP ID pinned to `PUBLIC_ORIGIN`, single-use 2-minute challenges, discoverable credentials (no account names revealed), passkeys without PRF refused. DSM still does the sign-in, with the user's own password and a DSM trusted-device token that DSM issued, checks and can revoke. A DSM password change makes the passkey's copy stale; it is deleted on next use. Passkey sign-ins are in the audit log (`login`, detail `passkey`), set-up and removal as `passkey_added` / `passkey_removed`. |
 | Session hijack via XSS | Cookie is `HttpOnly`; strict CSP (`script-src 'self'`, no inline scripts); React escapes output; downloads are always `attachment` + `nosniff`. |
 | DSM sid exposure | sid/SynoToken never sent to the browser; encrypted at rest; sent to DSM only in POST bodies. |
 | CSRF | SameSite=Strict, mandatory custom header, Origin check, session-bound HMAC token. No CORS. |

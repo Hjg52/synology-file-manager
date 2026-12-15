@@ -1,8 +1,9 @@
 import { sqliteTable, text, integer, index, primaryKey } from "drizzle-orm/sqlite-core";
 
 /**
- * Application metadata only. This database never stores NAS file contents,
- * Synology passwords, or any copy of DSM permissions.
+ * Application metadata only. This database never stores NAS file contents or
+ * any copy of DSM permissions. The only Synology password it holds is inside
+ * a passkey's `secretEnc`, which needs that passkey (PRF) to open (TD-031).
  */
 
 /** One row per signed-in browser session. */
@@ -90,4 +91,25 @@ export const folderLocks = sqliteTable(
     vaultId: text("vault_id"),
   },
   (t) => [index("folder_locks_user_idx").on(t.username)],
+);
+
+/**
+ * Passkeys (TD-031). `secretEnc` = AES-256-GCM of {DSM password, DSM trusted-
+ * device token} under HKDF(passkey PRF output + SESSION_SECRET). The PRF
+ * output only exists on the user's device and in memory during sign-in.
+ */
+export const passkeys = sqliteTable(
+  "passkeys",
+  {
+    id: text("id").primaryKey(),
+    username: text("username").notNull(),
+    name: text("name").notNull(),
+    publicKey: text("public_key").notNull(),
+    counter: integer("counter").notNull(),
+    transports: text("transports"),
+    secretEnc: text("secret_enc").notNull(),
+    createdAt: integer("created_at").notNull(),
+    lastUsedAt: integer("last_used_at"),
+  },
+  (t) => [index("passkeys_user_idx").on(t.username)],
 );

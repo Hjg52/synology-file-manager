@@ -12,7 +12,7 @@ All settings are environment variables (see `.env.example`). Missing required va
 | `SESSION_IDLE_MINUTES` | `15` | Inactivity timeout. |
 | `SESSION_ABSOLUTE_HOURS` | `8` | Hard cap on a session. The cookie itself ends when the browser closes. |
 | `COOKIE_SECURE` | `true` | Uses `__Host-` cookie + HSTS. `false` only for local http dev. |
-| `PUBLIC_ORIGIN` | | e.g. `https://files.example.com`; used for Origin checks. |
+| `PUBLIC_ORIGIN` | | e.g. `https://files.example.com`; used for Origin checks. Also required for passkeys: passkeys are bound to this exact host name, so changing it makes existing passkeys stop working. |
 | `TRUST_PROXY` | `loopback,uniquelocal` | Fastify trustProxy: `true`, hop count, or IP/CIDR list. |
 | `CF_ACCESS_TEAM_DOMAIN` | | e.g. `team.cloudflareaccess.com`. Set with `CF_ACCESS_AUD`. |
 | `CF_ACCESS_AUD` | | Access application AUD tag. When both are set, every request except `/healthz` needs a valid Access token, including the sign-in page. |

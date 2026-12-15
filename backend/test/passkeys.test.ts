@@ -1,0 +1,253 @@
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { createHash, createHmac, generateKeyPairSync, randomBytes, sign, type KeyObject } from "node:crypto";
+import { authed, cookieFrom, login, makeHarness, type Harness } from "./helpers.js";
+
+/**
+ * Passkey sign-in (TD-031), tested with a software authenticator that speaks
+ * real WebAuthn (P-256, "none" attestation) and implements PRF as HMAC.
+ */
+
+const ORIGIN = "https://files.test";
+const b64u = (b: Uint8Array) => Buffer.from(b).toString("base64url");
+
+// Minimal CBOR encoder: maps, ints, text, bytes.
+function cbor(v: unknown): Buffer {
+  const head = (major: number, n: number) => {
+    if (n < 24) return Buffer.from([(major << 5) | n]);
+    if (n < 256) return Buffer.from([(major << 5) | 24, n]);
+    if (n < 65536) return Buffer.from([(major << 5) | 25, n >> 8, n & 255]);
+    const b = Buffer.alloc(5);
+    b[0] = (major << 5) | 26;
+    b.writeUInt32BE(n, 1);
+    return b;
+  };
+  if (typeof v === "number") return v >= 0 ? head(0, v) : head(1, -1 - v);
+  if (typeof v === "string") return Buffer.concat([head(3, Buffer.byteLength(v)), Buffer.from(v)]);
+  if (v instanceof Uint8Array) return Buffer.concat([head(2, v.length), Buffer.from(v)]);
+  if (v instanceof Map) return Buffer.concat([head(5, v.size), ...[...v].flatMap(([k, x]) => [cbor(k), cbor(x)])]);
+  throw new Error("cbor: unsupported");
+}
+
+interface Cred {
+  id: Buffer;
+  key: KeyObject;
+  prfSecret: Buffer;
+  counter: number;
+}
+
+class SoftAuthenticator {
+  creds: Cred[] = [];
+  constructor(
+    private readonly rpId = "files.test",
+    private readonly origin = ORIGIN,
+    private readonly prf = true,
+  ) {}
+
+  private prfOut(c: Cred, salt: string | undefined) {
+    return this.prf && salt ? b64u(createHmac("sha256", c.prfSecret).update(Buffer.from(salt, "base64url")).digest()) : undefined;
+  }
+
+  create(options: { challenge: string }, prfSalt?: string) {
+    const { privateKey, publicKey } = generateKeyPairSync("ec", { namedCurve: "P-256" });
+    const c: Cred = { id: randomBytes(16), key: privateKey, prfSecret: randomBytes(32), counter: 0 };
+    this.creds.push(c);
+    const jwk = publicKey.export({ format: "jwk" });
+    const cose = cbor(new Map<number, unknown>([[1, 2], [3, -7], [-1, 1], [-2, Buffer.from(jwk.x!, "base64url")], [-3, Buffer.from(jwk.y!, "base64url")]]));
+    const len = Buffer.alloc(2);
+    len.writeUInt16BE(c.id.length);
+    const authData = Buffer.concat([createHash("sha256").update(this.rpId).digest(), Buffer.from([0x45]), Buffer.alloc(4), Buffer.alloc(16), len, c.id, cose]);
+    const clientData = Buffer.from(JSON.stringify({ type: "webauthn.create", challenge: options.challenge, origin: this.origin }));
+    return {
+      response: {
+        id: b64u(c.id),
+        rawId: b64u(c.id),
+        type: "public-key",
+        response: { clientDataJSON: b64u(clientData), attestationObject: b64u(cbor(new Map<string, unknown>([["fmt", "none"], ["attStmt", new Map()], ["authData", authData]]))), transports: ["internal"] },
+        clientExtensionResults: {},
+      },
+      prf: this.prfOut(c, prfSalt),
+    };
+  }
+
+  get(options: { challenge: string; allowCredentials?: { id: string }[] }, prfSalt?: string, pick = 0, override: { prf?: string } = {}) {
+    const allowed = options.allowCredentials?.length ? this.creds.filter((c) => options.allowCredentials!.some((a) => a.id === b64u(c.id))) : this.creds;
+    const c = allowed[pick]!;
+    c.counter++;
+    const ctr = Buffer.alloc(4);
+    ctr.writeUInt32BE(c.counter);
+    const authData = Buffer.concat([createHash("sha256").update(this.rpId).digest(), Buffer.from([0x05]), ctr]);
+    const clientData = Buffer.from(JSON.stringify({ type: "webauthn.get", challenge: options.challenge, origin: this.origin }));
+    const sig = sign("sha256", Buffer.concat([authData, createHash("sha256").update(clientData).digest()]), c.key);
+    return {
+      response: {
+        id: b64u(c.id),
+        rawId: b64u(c.id),
+        type: "public-key",
+        response: { clientDataJSON: b64u(clientData), authenticatorData: b64u(authData), signature: b64u(sig) },
+        clientExtensionResults: {},
+      },
+      prf: "prf" in override ? override.prf : this.prfOut(c, prfSalt),
+    };
+  }
+}
+
+describe("passkeys", () => {
+  let h: Harness;
+  beforeEach(async () => {
+    h = await makeHarness({ PUBLIC_ORIGIN: ORIGIN });
+  });
+  afterEach(async () => h.close());
+
+  const post = (url: string, payload: unknown, cookie?: string, csrf?: string) =>
+    h.app.inject({ method: "POST", url, payload: payload as never, ...(cookie ? authed(cookie, csrf) : { headers: { "x-csrf-token": "login" } }) });
+
+  const signIn = async (user: string, pw: string, otp?: string) => {
+    const r = await login(h, user, pw, otp);
+    expect(r.res.statusCode, r.res.body).toBe(200);
+    return { cookie: r.cookie!, csrf: r.body.csrfToken! };
+  };
+
+  /** Full set-up as the browser does it. */
+  const enrol = async (auth: SoftAuthenticator, s: { cookie: string; csrf: string }, password: string, otp?: string, prfOnCreate = false) => {
+    const start = await post("/api/auth/passkeys/start", { password, otp, name: "iPhone" }, s.cookie, s.csrf);
+    expect(start.statusCode, start.body).toBe(200);
+    const { options, prfSalt } = start.json() as { options: { challenge: string }; prfSalt: string };
+    const created = auth.create(options, prfOnCreate ? prfSalt : undefined);
+    const fin = await post("/api/auth/passkeys/finish", created, s.cookie, s.csrf);
+    expect(fin.statusCode, fin.body).toBe(200);
+    const f = fin.json() as { done: boolean; options?: { challenge: string; allowCredentials: { id: string }[] }; prfSalt?: string };
+    if (f.done) return fin;
+    return post("/api/auth/passkeys/prf", auth.get(f.options!, f.prfSalt), s.cookie, s.csrf);
+  };
+
+  const passkeyLogin = async (auth: SoftAuthenticator, override: { prf?: string } = {}) => {
+    const o = await post("/api/auth/passkey/options", {});
+    expect(o.statusCode).toBe(200);
+    const { options, prfSalt } = o.json() as { options: { challenge: string; allowCredentials?: [] }; prfSalt: string };
+    expect(options.allowCredentials ?? []).toEqual([]); // no account names revealed
+    const a = auth.get(options, prfSalt, 0, override);
+    return { res: await post("/api/auth/passkey/login", a), assertion: a };
+  };
+
+  it("sets up a passkey on a 2-step account and then signs in with it without a code", async () => {
+    const auth = new SoftAuthenticator();
+    const s = await signIn("carol", "carol-pw", "123456");
+    // DSM asks for the code when setting up.
+    const noCode = await post("/api/auth/passkeys/start", { password: "carol-pw" }, s.cookie, s.csrf);
+    expect(noCode.json().error.code).toBe("OTP_REQUIRED");
+    expect((await enrol(auth, s, "carol-pw", "123456")).statusCode).toBe(200);
+    expect(h.dsm.deviceTokens.size).toBe(1);
+
+    const list = await h.app.inject({ method: "GET", url: "/api/auth/passkeys", ...authed(s.cookie) });
+    expect(list.json()).toMatchObject({ available: true, items: [{ name: "iPhone" }] });
+
+    // The password is not readable in the database.
+    const dump = JSON.stringify(h.db.$client.prepare("SELECT * FROM passkeys").all());
+    expect(dump).not.toContain("carol-pw");
+    expect(dump).not.toContain([...h.dsm.deviceTokens.keys()][0]);
+
+    await post("/api/auth/logout", {}, s.cookie, s.csrf);
+    h.dsm.logins = [];
+    const { res } = await passkeyLogin(auth);
+    expect(res.statusCode, res.body).toBe(200);
+    expect(res.json()).toMatchObject({ authenticated: true, username: "carol" });
+    expect(h.dsm.logins).toEqual([{ account: "carol", otp: false, device: true }]);
+    const c = cookieFrom(res)!;
+    expect((await h.app.inject({ method: "GET", url: "/api/files/shares", ...authed(c) })).statusCode).toBe(200);
+    const audit = h.db.$client.prepare("SELECT detail FROM audit_events WHERE event='login' AND outcome='success'").all() as { detail: string | null }[];
+    expect(audit.map((a) => a.detail)).toContain("passkey");
+  });
+
+  it("saves straight away when the browser returns PRF at creation", async () => {
+    const auth = new SoftAuthenticator();
+    const s = await signIn("alice", "alice-pw");
+    const r = await enrol(auth, s, "alice-pw", undefined, true);
+    expect(r.json()).toEqual({ done: true });
+    expect((await passkeyLogin(auth)).res.statusCode).toBe(200);
+  });
+
+  it("refuses a wrong NAS password at set-up", async () => {
+    const s = await signIn("alice", "alice-pw");
+    const r = await post("/api/auth/passkeys/start", { password: "nope" }, s.cookie, s.csrf);
+    expect(r.json().error.code).toBe("INVALID_CREDENTIALS");
+    expect(h.db.$client.prepare("SELECT count(*) n FROM passkeys").get()).toEqual({ n: 0 });
+  });
+
+  it("refuses passkeys without PRF", async () => {
+    const auth = new SoftAuthenticator(undefined, undefined, false);
+    const s = await signIn("alice", "alice-pw");
+    const r = await enrol(auth, s, "alice-pw");
+    expect(r.statusCode).toBe(400);
+    expect(r.json().error.message).toMatch(/PRF/);
+    expect(h.db.$client.prepare("SELECT count(*) n FROM passkeys").get()).toEqual({ n: 0 });
+  });
+
+  it("needs the right PRF output, a fresh challenge and the right site", async () => {
+    const auth = new SoftAuthenticator();
+    const s = await signIn("alice", "alice-pw");
+    await enrol(auth, s, "alice-pw");
+    // Valid signature but wrong PRF output: can't open the secret.
+    expect((await passkeyLogin(auth, { prf: b64u(randomBytes(32)) })).res.statusCode).toBe(401);
+    // Replay of a used assertion.
+    const ok = await passkeyLogin(auth);
+    expect(ok.res.statusCode).toBe(200);
+    expect((await post("/api/auth/passkey/login", ok.assertion)).statusCode).toBe(401);
+    // Phishing site with the same rp id hash is refused by origin.
+    const evil = new SoftAuthenticator("files.test", "https://evil.test");
+    evil.creds = auth.creds;
+    expect((await passkeyLogin(evil)).res.statusCode).toBe(401);
+    // Unknown passkey.
+    const other = new SoftAuthenticator();
+    other.create({ challenge: "x" });
+    expect((await passkeyLogin(other)).res.statusCode).toBe(401);
+  });
+
+  it("drops a passkey whose NAS password changed", async () => {
+    const auth = new SoftAuthenticator();
+    const s = await signIn("alice", "alice-pw");
+    await enrol(auth, s, "alice-pw");
+    h.dsm.passwords.set("alice", "new-pw");
+    const r = (await passkeyLogin(auth)).res;
+    expect(r.json().error.message).toMatch(/password has changed/);
+    expect(h.db.$client.prepare("SELECT count(*) n FROM passkeys").get()).toEqual({ n: 0 });
+  });
+
+  it("asks for password + code when DSM stops trusting the device", async () => {
+    const auth = new SoftAuthenticator();
+    const s = await signIn("carol", "carol-pw", "123456");
+    await enrol(auth, s, "carol-pw", "123456");
+    h.dsm.deviceTokens.clear();
+    const r = (await passkeyLogin(auth)).res;
+    expect(r.json().error.code).toBe("OTP_REQUIRED");
+  });
+
+  it("removes a passkey (own account only)", async () => {
+    const auth = new SoftAuthenticator();
+    const s = await signIn("alice", "alice-pw");
+    await enrol(auth, s, "alice-pw");
+    const id = b64u(auth.creds[0]!.id);
+    const bob = await signIn("bob", "bob-pw");
+    expect((await post(`/api/auth/passkeys/${id}/remove`, {}, bob.cookie, bob.csrf)).statusCode).toBe(404);
+    expect((await post(`/api/auth/passkeys/${id}/remove`, {}, s.cookie, s.csrf)).statusCode).toBe(200);
+    expect((await passkeyLogin(auth)).res.statusCode).toBe(401);
+  });
+
+  it("set-up needs a session and CSRF token", async () => {
+    expect((await post("/api/auth/passkeys/start", { password: "x" })).statusCode).toBe(401);
+    const s = await signIn("alice", "alice-pw");
+    expect((await post("/api/auth/passkeys/start", { password: "alice-pw" }, s.cookie, "bad")).statusCode).toBe(403);
+  });
+});
+
+describe("passkeys without PUBLIC_ORIGIN", () => {
+  it("are switched off", async () => {
+    const h = await makeHarness();
+    try {
+      const r = await h.app.inject({ method: "POST", url: "/api/auth/passkey/options", headers: { "x-csrf-token": "login" } });
+      expect(r.json().error.code).toBe("NOT_CONFIGURED");
+      expect((await h.app.inject({ method: "GET", url: "/api/auth/session" })).json()).toMatchObject({ passkeys: false });
+    } finally {
+      await h.close();
+    }
+  });
+});

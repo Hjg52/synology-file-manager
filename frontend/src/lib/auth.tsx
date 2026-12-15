@@ -7,6 +7,8 @@ interface AuthState {
   username?: string;
   /** Why the user was signed out, shown on the sign-in screen. */
   notice?: string;
+  /** The server offers passkey sign-in. */
+  passkeys: boolean;
   signedIn: (s: SessionInfo) => void;
   signOut: () => Promise<void>;
   signOutEverywhere: () => Promise<void>;
@@ -30,6 +32,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [status, setStatus] = useState<AuthState["status"]>("loading");
   const [username, setUsername] = useState<string>();
   const [notice, setNotice] = useState<string>();
+  const [passkeys, setPasskeys] = useState(false);
 
   const signedIn = useCallback((s: SessionInfo) => {
     setCsrfToken(s.csrfToken ?? null);
@@ -56,6 +59,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     endpoints
       .session()
       .then(async (s) => {
+        setPasskeys(Boolean(s.passkeys));
         if (!s.authenticated) return reset(s.expired ? "Your session expired. Sign in again to continue." : undefined);
         // A page load (including a reload) locks every password-locked folder
         // again, before anything is listed.
@@ -123,8 +127,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, [status, panic]);
 
   const value = useMemo(
-    () => ({ status, username, notice, signedIn, signOut, signOutEverywhere, panic }),
-    [status, username, notice, signedIn, signOut, signOutEverywhere, panic],
+    () => ({ status, username, notice, passkeys, signedIn, signOut, signOutEverywhere, panic }),
+    [status, username, notice, passkeys, signedIn, signOut, signOutEverywhere, panic],
   );
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>;
 }

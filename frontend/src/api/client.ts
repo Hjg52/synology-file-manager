@@ -58,7 +58,7 @@ export async function api<T>(path: string, init: { method?: string; body?: unkno
   if (!res.ok) {
     const err = (data as { error?: { code?: ErrorCode; message?: string } } | null)?.error;
     const e = new ApiError(err?.code ?? "INTERNAL", err?.message ?? `Request failed (${res.status}).`, res.status);
-    if (e.isAuth && !path.startsWith("/api/auth/login")) authListeners.forEach((l) => l(e.code));
+    if (e.isAuth && !path.startsWith("/api/auth/login") && !path.startsWith("/api/auth/passkey/")) authListeners.forEach((l) => l(e.code));
     throw e;
   }
   return data as T;
@@ -81,7 +81,17 @@ export interface SessionInfo {
   csrfToken?: string;
   expiresAt?: number;
   idleTimeoutMs?: number;
+  /** Passkey sign-in is available on this server. */
+  passkeys?: boolean;
 }
+
+export interface PasskeyInfo {
+  id: string;
+  name: string;
+  createdAt: number;
+  lastUsedAt: number | null;
+}
+type Assertion = { response: unknown; prf?: string };
 
 export interface SystemStatus {
   /** True when the server withheld details because nobody is signed in. */
@@ -139,6 +149,13 @@ export const endpoints = {
   session: () => api<SessionInfo>("/api/auth/session"),
   login: (body: { username: string; password: string; otp?: string }) => api<SessionInfo>("/api/auth/login", { method: "POST", body }),
   logout: () => api<{ authenticated: false }>("/api/auth/logout", { method: "POST", body: {} }),
+  passkeyOptions: () => api<{ options: unknown; prfSalt: string }>("/api/auth/passkey/options", { method: "POST", body: {} }),
+  passkeyLogin: (body: Assertion) => api<SessionInfo>("/api/auth/passkey/login", { method: "POST", body }),
+  passkeys: () => api<{ available: boolean; items: PasskeyInfo[] }>("/api/auth/passkeys"),
+  passkeyStart: (body: { password: string; otp?: string; name: string }) => api<{ options: unknown; prfSalt: string }>("/api/auth/passkeys/start", { method: "POST", body }),
+  passkeyFinish: (body: Assertion) => api<{ done: boolean; options?: unknown; prfSalt?: string }>("/api/auth/passkeys/finish", { method: "POST", body }),
+  passkeyPrf: (body: Assertion) => api<{ done: true }>("/api/auth/passkeys/prf", { method: "POST", body }),
+  passkeyRemove: (id: string) => api<{ removed: true }>(`/api/auth/passkeys/${encodeURIComponent(id)}/remove`, { method: "POST", body: {} }),
   /** Ends every session of this account, on all browsers and devices. */
   logoutAll: () => api<{ authenticated: false; ended: number }>("/api/auth/logout-all", { method: "POST", body: {} }),
   /** Panic button. keepalive: the request completes even if the page is gone. Never throws. */

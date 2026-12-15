@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { flushSync } from "react-dom";
+import { createPortal, flushSync } from "react-dom";
 import { Link, useLocation, useNavigate } from "react-router-dom";
 import { useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
@@ -14,6 +14,7 @@ import { forgetSealedPaths, formatBytes, formatDate, formatDateFull, pathCrumbs,
 import { LockDialog, LockSettingsDialog, UnlockDialog } from "../components/LockDialogs";
 import { EncryptionDialog } from "../components/EncryptionDialog";
 import { StorageDialog } from "../components/StorageDialog";
+import { PasskeysDialog } from "../components/PasskeysDialog";
 import { FileIcon, fileKind } from "../components/FileIcon";
 import { GridThumb, ListThumb } from "../components/Thumb";
 import { Viewer } from "../components/Viewer";
@@ -1243,6 +1244,7 @@ function UserFooter() {
   const activity = useActivity();
   const [theme, setTheme] = useTheme();
   const [busy, setBusy] = useState(false);
+  const [showPasskeys, setShowPasskeys] = useState(false);
   const info = useQuery({ queryKey: ["info"], queryFn: endpoints.info, staleTime: 5 * 60_000 });
   const opts: { v: ThemePref; icon: typeof Sun; label: string }[] = [
     { v: "light", icon: Sun, label: "Light theme" },
@@ -1282,6 +1284,11 @@ function UserFooter() {
       >
         Sign out everywhere
       </button>
+      <button className="w-full rounded-md px-1 py-1 text-left text-xs text-ink-3 hover:text-ink" onClick={() => setShowPasskeys(true)}>
+        Passkeys
+      </button>
+      {/* Portal: the sidebar is a transformed drawer on phones, which would trap a fixed dialog inside it. */}
+      {showPasskeys && createPortal(<PasskeysDialog onClose={() => setShowPasskeys(false)} />, document.body)}
       <div className="mt-2 flex rounded-lg bg-surface-2 p-0.5" role="radiogroup" aria-label="Theme">
         {opts.map(({ v, icon: I, label }) => (
           <button
