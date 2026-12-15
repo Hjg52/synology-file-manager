@@ -6,6 +6,7 @@ import { AppError } from "../errors.js";
 import { clearSessionCookie, deviceCookieName, setDeviceCookie, setSessionCookie, type Services } from "../app.js";
 import { BROWSER_TRUST_DAYS, DEVICE_KEY_TRUST_DAYS } from "../passkeys/passkeys.js";
 import { requireSession } from "./guard.js";
+import { VERSION } from "./system.js";
 
 const LoginBody = z.object({
   // DSM accepts local users ("alice"), domain users ("DOMAIN\\alice") and UPNs.
@@ -327,17 +328,17 @@ export const authRoutes =
     });
 
     app.get("/session", async (req, reply) => {
-      if (!s.sessions || !s.crypto) return { authenticated: false, passkeys: false };
+      if (!s.sessions || !s.crypto) return { authenticated: false, passkeys: false, version: VERSION };
       const lookup = await s.sessions.get(req.cookies[s.cookieName]);
       if (lookup.status !== "ok") {
         if (lookup.status === "expired") {
           if (lookup.dsm && s.dsm) void s.dsm.logout(lookup.dsm);
           clearSessionCookie(reply, s.cookieName, s.config.COOKIE_SECURE);
         }
-        return { authenticated: false, expired: lookup.status === "expired", passkeys: Boolean(s.passkeys) };
+        return { authenticated: false, expired: lookup.status === "expired", passkeys: Boolean(s.passkeys), version: VERSION };
       }
       const session = lookup.session;
-      if (session.edgeIdentity && req.edgeIdentity !== session.edgeIdentity) return { authenticated: false, passkeys: Boolean(s.passkeys) };
+      if (session.edgeIdentity && req.edgeIdentity !== session.edgeIdentity) return { authenticated: false, passkeys: Boolean(s.passkeys), version: VERSION };
       reply.header("cache-control", "no-store");
       return {
         authenticated: true,
@@ -345,7 +346,7 @@ export const authRoutes =
         csrfToken: s.crypto.csrfToken(session.id),
         expiresAt: session.expiresAt,
         idleTimeoutMs: s.config.SESSION_IDLE_MINUTES * 60_000,
-        passkeys: Boolean(s.passkeys),
+        passkeys: Boolean(s.passkeys), version: VERSION,
       };
     });
   };

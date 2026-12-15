@@ -18,6 +18,21 @@ interface AuthState {
 
 const Ctx = createContext<AuthState | null>(null);
 
+declare const __APP_VERSION__: string;
+
+/** Reloads the page if the server runs a different version. Returns true if it is reloading. */
+function reloadIfOutdated(serverVersion: string | undefined): boolean {
+  if (!serverVersion || typeof __APP_VERSION__ === "undefined" || serverVersion === __APP_VERSION__) return false;
+  try {
+    if (sessionStorage.getItem("sfm-reloaded-for") === serverVersion) return false;
+    sessionStorage.setItem("sfm-reloaded-for", serverVersion);
+  } catch {
+    return false;
+  }
+  window.location.reload();
+  return true;
+}
+
 /** Older versions kept recently opened file names in browser storage; remove them. */
 function forgetLegacyBrowserData() {
   try {
@@ -54,11 +69,27 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     [qc],
   );
 
+  // A home-screen app can keep running an old copy of the page after the NAS
+  // is updated. When the server reports a different version, load the new one
+  // (once per version, so a mismatch can never loop).
+  useEffect(() => {
+    const check = () => {
+      if (document.visibilityState !== "visible") return;
+      endpoints
+        .session()
+        .then((s) => reloadIfOutdated(s.version))
+        .catch(() => undefined);
+    };
+    document.addEventListener("visibilitychange", check);
+    return () => document.removeEventListener("visibilitychange", check);
+  }, []);
+
   useEffect(() => {
     forgetLegacyBrowserData();
     endpoints
       .session()
       .then(async (s) => {
+        if (reloadIfOutdated(s.version)) return;
         setPasskeys(Boolean(s.passkeys));
         if (!s.authenticated) return reset(s.expired ? "Your session expired. Sign in again to continue." : undefined);
         // A page load (including a reload) locks every password-locked folder
