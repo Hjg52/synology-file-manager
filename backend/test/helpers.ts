@@ -32,7 +32,7 @@ export async function makeHarness(env: Record<string, string> = {}, extra: Parti
     SESSION_ABSOLUTE_HOURS: "12",
     ...env,
   });
-  const { app, services } = await buildApp({ config, db, logger: pino({ level: "silent" }), now: () => clock.now, ...extra });
+  const { app, services } = await buildApp({ config, db, logger: pino({ level: "silent" }), now: () => clock.now, lockKey: Buffer.alloc(32, 7), ...extra });
   await app.ready();
   return {
     app,

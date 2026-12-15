@@ -26,6 +26,19 @@ All settings are environment variables (see `.env.example`). Missing required va
 | `UPLOAD_MAX_BYTES` | `21474836480` (20 GiB) | Largest single upload. |
 | `UPLOAD_STAGING_DIR` | `$DATA_DIR/uploads` | Where upload chunks are staged before going to DSM. Needs free space at least the size of the file plus 512 MB. |
 | `UPLOAD_PUSH_TIMEOUT_MINUTES` | `120` | Max time to push one staged file to DSM. |
-| `DATA_DIR` | `/data` in Docker | SQLite location. |
+| `DATA_DIR` | `/data` in Docker | SQLite location, and the folder-lock key. |
+| `FOLDER_LOCK_KEY_FILE` | `$DATA_DIR/folder-locks.key` | Key that encrypts folder-lock records (created on first start, mode 600). Keep it with the database: without it, locked folders can't be listed (see below). |
 | `LOG_LEVEL` | `info` | pino level. |
 | `HOST`, `PORT` | `0.0.0.0`, `8080` | Listen address inside the container. |
+
+## Folder locks
+
+Locked folders (v0.3.0) are stored in the `folder_locks` table: the folder path and the name shown while locked are encrypted with the key in `FOLDER_LOCK_KEY_FILE`, the password only as a scrypt hash. The key lives in the same Docker volume as the database, so normal updates keep it. Changing `SESSION_SECRET` does not affect locks.
+
+If the key file is lost or replaced, the app **fails closed**: that account's folder listings show an error instead of revealing locked folders. To recover, restore the key file, or remove that account's locks (the folders then show normally and can be locked again):
+
+```sh
+sudo docker exec synology-file-manager node -e "new (require('node:sqlite').DatabaseSync)('/data/app.db').prepare('DELETE FROM folder_locks WHERE username = ?').run(process.argv[1])" "<dsm username in lower case>"
+```
+
+The same command resets a lock whose password has been forgotten (it removes all of that account's locks). There is no other recovery: the password is not stored.

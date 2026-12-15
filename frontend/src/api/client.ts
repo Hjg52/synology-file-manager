@@ -9,7 +9,7 @@ export type ErrorCode =
   | "INVALID_CREDENTIALS" | "OTP_REQUIRED" | "OTP_INVALID" | "OTP_ENFORCED"
   | "ACCOUNT_DISABLED" | "PASSWORD_EXPIRED" | "IP_BLOCKED" | "TOO_MANY_ATTEMPTS"
   | "UNAUTHENTICATED" | "SESSION_EXPIRED" | "FORBIDDEN" | "CSRF_FAILED" | "ACCESS_DENIED_EDGE"
-  | "NOT_FOUND" | "INVALID_REQUEST" | "INVALID_PATH" | "CONFLICT" | "BUSY" | "INTERNAL" | "NETWORK";
+  | "NOT_FOUND" | "INVALID_REQUEST" | "INVALID_PATH" | "CONFLICT" | "LOCKED" | "BUSY" | "INTERNAL" | "NETWORK";
 
 export class ApiError extends Error {
   constructor(public code: ErrorCode, message: string, public status: number) {
@@ -114,12 +114,21 @@ export interface FileItem {
   createdAt?: number;
   ext?: string;
   access?: { read: boolean; write: boolean; delete: boolean };
+  /**
+   * Password lock. A "locked" item is a placeholder: its name is the disguise
+   * (or the real name), and `path`/`ref` are not real. The real name and path
+   * only arrive after it is unlocked.
+   */
+  lock?: { id: string; state: "locked" | "unlocked"; disguise?: string | null };
 }
 export interface Listing {
   items: FileItem[];
   total: number;
   offset: number;
+  /** This folder is inside an unlocked locked folder. */
+  inLock?: boolean;
 }
+export const isLocked = (i: Pick<FileItem, "lock">) => i.lock?.state === "locked";
 export type SortBy = "name" | "size" | "mtime" | "type";
 export type SortDir = "asc" | "desc";
 
@@ -162,6 +171,14 @@ export const endpoints = {
   uploadComplete: (id: string) => api<UploadStatus>(`/api/files/uploads/${encodeURIComponent(id)}/complete`, { method: "POST", body: {} }),
   uploadStatus: (id: string) => api<UploadStatus>(`/api/files/uploads/${encodeURIComponent(id)}`),
   uploadAbort: (id: string) => api<{ aborted: boolean }>(`/api/files/uploads/${encodeURIComponent(id)}`, { method: "DELETE" }),
+  // Folder locks. Unlocking lasts until the page is reloaded.
+  lockCreate: (path: string, password: string, disguise: string | null) => api<{ id: string }>("/api/files/locks", { method: "POST", body: { path, password, disguise } }),
+  unlock: (id: string, password: string) => api<{ path: string; ref: string }>(`/api/files/locks/${encodeURIComponent(id)}/unlock`, { method: "POST", body: { password } }),
+  lockOne: (id: string) => api<{ locked: true }>(`/api/files/locks/${encodeURIComponent(id)}/lock`, { method: "POST", body: {} }),
+  lockAll: () => api<{ locked: true }>("/api/files/locks/lock-all", { method: "POST", body: {} }),
+  lockUpdate: (id: string, body: { password: string; newPassword?: string; disguise: string | null }) =>
+    api<{ ok: true }>(`/api/files/locks/${encodeURIComponent(id)}/update`, { method: "POST", body }),
+  lockRemove: (id: string, password: string) => api<{ ok: true }>(`/api/files/locks/${encodeURIComponent(id)}/remove`, { method: "POST", body: { password } }),
   /** `v` (file mtime) busts the browser cache when a file changes. */
   thumbUrl: (ref: string, size: "small" | "medium" | "large", v?: number) =>
     `/api/files/thumb?${new URLSearchParams({ r: ref, size, ...(v ? { v: String(v) } : {}) })}`,
@@ -178,6 +195,7 @@ export interface Favourite {
   ref: string;
   name: string;
   isDir: boolean;
+  lock?: FileItem["lock"];
 }
 export interface UploadStatus {
   id: string;

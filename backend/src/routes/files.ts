@@ -6,7 +6,8 @@ import { canThumb, inlineType, parseRange, Semaphore } from "../security/media.j
 import { byteSlice } from "../security/byteSlice.js";
 import { AppError } from "../errors.js";
 import { requireSession } from "./guard.js";
-import { pathFromRef, RefQuery, withRefs } from "../security/refs.js";
+import { pathFromRef, RefQuery } from "../security/refs.js";
+import { guardPath, presentItems } from "./locks.js";
 
 const Paging = {
   offset: z.coerce.number().int().min(0).max(1_000_000).default(0),
@@ -42,17 +43,24 @@ export const fileRoutes =
     app.get("/shares", async (req) => {
       const q = SharesQuery.parse(req.query);
       const l = await s.files!.listShares(req.appSession!.dsm, q);
-      return { ...l, items: withRefs(s, req, l.items) };
+      const p = await presentItems(s, req, l.items);
+      return { ...l, items: p.items };
     });
 
     app.post("/list", async (req) => {
       const q = ListBody.parse(req.body);
+      await guardPath(s, req, q.path);
       const l = await s.files!.list(req.appSession!.dsm, { folderPath: q.path, offset: q.offset, limit: q.limit, sortBy: q.sortBy, sortDir: q.sortDir });
-      return { ...l, items: withRefs(s, req, l.items) };
+      const p = await presentItems(s, req, l.items);
+      // `inLock`: this folder is inside an unlocked lock, so the browser keeps
+      // it out of history state that would survive a reload.
+      const inLock = await s.locks.inLockedArea(req.appSession!.username, q.path);
+      return { ...l, total: l.total - p.dropped, items: p.items, ...(inLock ? { inLock: true } : {}) };
     });
 
     app.get("/download", async (req, reply) => {
       const q = { path: pathFromRef(s, req, RefQuery.parse(req.query).r) };
+      await guardPath(s, req, q.path);
       const range = typeof req.headers.range === "string" && /^bytes=\d*-\d*$/.test(req.headers.range) ? req.headers.range : undefined;
       const res = await s.files!.download(req.appSession!.dsm, q.path, range);
       reply.status(res.statusCode === 206 ? 206 : 200);
@@ -76,6 +84,7 @@ export const fileRoutes =
      */
     app.get("/stream", async (req, reply) => {
       const q = { path: pathFromRef(s, req, RefQuery.parse(req.query).r) };
+      await guardPath(s, req, q.path);
       const type = inlineType(q.path);
       if (!type) throw new AppError("INVALID_REQUEST", "This file type can't be previewed. Download it instead.");
       const range = parseRange(typeof req.headers.range === "string" ? req.headers.range : undefined);
@@ -123,6 +132,7 @@ export const fileRoutes =
     app.get("/thumb", async (req, reply) => {
       const tq = ThumbQuery.parse(req.query);
       const q = { path: pathFromRef(s, req, tq.r), size: tq.size };
+      await guardPath(s, req, q.path);
       if (!canThumb(q.path)) throw new AppError("INVALID_REQUEST", "No thumbnail for this file type.");
       const res = await thumbGate.run(() => s.files!.thumb(req.appSession!.dsm, q.path, q.size));
       reply.raw.on("close", () => res.body.destroy());

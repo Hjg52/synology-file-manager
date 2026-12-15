@@ -53,7 +53,14 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     forgetLegacyBrowserData();
     endpoints
       .session()
-      .then((s) => (s.authenticated ? signedIn(s) : reset(s.expired ? "Your session expired. Sign in again to continue." : undefined)))
+      .then(async (s) => {
+        if (!s.authenticated) return reset(s.expired ? "Your session expired. Sign in again to continue." : undefined);
+        // A page load (including a reload) locks every password-locked folder
+        // again, before anything is listed.
+        setCsrfToken(s.csrfToken ?? null);
+        await endpoints.lockAll().catch(() => endpoints.lockAll());
+        signedIn(s);
+      })
       .catch(() => reset());
   }, [signedIn, reset]);
 

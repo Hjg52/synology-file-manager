@@ -19,6 +19,8 @@ export interface Task {
   dsmTaskId: string;
   createdAt: number;
   label: string;
+  /** Delete tasks: what is being deleted, to drop folder locks once done. */
+  paths?: string[];
 }
 
 const MAX_PER_SESSION = 20;

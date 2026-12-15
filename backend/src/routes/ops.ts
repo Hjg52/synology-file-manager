@@ -7,7 +7,8 @@ import { favourites, recents } from "../db/schema.js";
 import { baseName, contentDisposition, DsmPath, FileName } from "../security/paths.js";
 import { CHUNK_MAX_BYTES } from "../ops/uploads.js";
 import { requireSession } from "./guard.js";
-import { pathFromRef, refFor, RefsQuery, withRefs } from "../security/refs.js";
+import { pathFromRef, refFor, RefsQuery } from "../security/refs.js";
+import { guardPath, guardTree, presentItems } from "./locks.js";
 
 /**
  * Write operations and other per-user features. Every NAS call uses the
@@ -53,25 +54,33 @@ export const opsRoutes =
     // upload manager (it enforces the declared length) instead of buffering.
     app.addContentTypeParser("application/octet-stream", { bodyLimit: CHUNK_MAX_BYTES }, (_req, payload, done) => done(null, payload));
 
-    const op = (req: FastifyRequest, name: string, detail: string) => {
-      s.audit.record({ event: "file_op", outcome: "success", username: req.appSession!.username, ip: req.ip, detail: `${name}: ${detail}` });
+    /** Audit a file operation. Paths in or at a locked folder are not written down. */
+    const op = async (req: FastifyRequest, name: string, detail: string, paths: string[]) => {
+      let hidden = false;
+      for (const p of paths) if (await s.locks.inLockedArea(req.appSession!.username, p)) hidden = true;
+      s.audit.record({ event: "file_op", outcome: "success", username: req.appSession!.username, ip: req.ip, detail: `${name}: ${hidden ? "(locked folder)" : detail}` });
     };
+    const user = (req: FastifyRequest) => req.appSession!.username;
     const files = () => s.files!;
     const dsmOf = (req: FastifyRequest) => req.appSession!.dsm;
 
     // --- Simple, synchronous operations ------------------------------------
     app.post("/folder", async (req) => {
       const b = FolderBody.parse(req.body);
+      await guardPath(s, req, b.parent);
       const item = await files().createFolder(dsmOf(req), b.parent, b.name);
-      op(req, "create_folder", `${b.parent}/${b.name}`);
+      await op(req, "create_folder", `${b.parent}/${b.name}`, [b.parent]);
       return { item: { ...item, ref: refFor(s, req, item.path) } };
     });
 
     app.post("/rename", async (req) => {
       const b = RenameBody.parse(req.body);
       if (isShareRoot(b.path)) throw new AppError("INVALID_REQUEST", "Shared folders can only be renamed in DSM.");
+      await guardPath(s, req, b.path);
       const item = await files().rename(dsmOf(req), b.path, b.name);
-      op(req, "rename", `${b.path} -> ${b.name}`);
+      // Locks on (or inside) the renamed folder follow it to its new name.
+      await s.locks.moved(user(req), b.path, item.path);
+      await op(req, "rename", `${b.path} -> ${b.name}`, [item.path]);
       // The old name no longer exists: drop it from the user's recents.
       await s.db.delete(recents).where(and(eq(recents.username, userKey(req)), eq(recents.path, b.path)));
       return { item: { ...item, ref: refFor(s, req, item.path) } };
@@ -84,19 +93,26 @@ export const opsRoutes =
         if (isShareRoot(p) && b.mode === "move") throw new AppError("INVALID_REQUEST", "Shared folders can't be moved.");
         if (b.dest === p || b.dest.startsWith(p + "/")) throw new AppError("INVALID_REQUEST", "A folder can't be copied or moved into itself.");
         if (b.mode === "move" && parentOf(p) === b.dest) throw new AppError("INVALID_REQUEST", "Those items are already in that folder.");
+        await guardTree(s, req, p);
+        // A lock is tied to the folder's location; moving would silently drop it.
+        if (b.mode === "move" && (await s.locks.containsLock(user(req), p))) {
+          throw new AppError("CONFLICT", "A locked folder can't be moved. Remove its lock first, move it, then lock it again.");
+        }
       }
+      await guardPath(s, req, b.dest);
       const dsmTaskId = await files().copyMoveStart(dsmOf(req), b.paths, b.dest, b.mode === "move", b.overwrite);
       const task = s.tasks.add({ owner: req.appSession!.id, username: req.appSession!.username, kind: b.mode, dsmTaskId, label: `${b.paths.length} item(s) to ${b.dest}` });
-      op(req, b.mode, `${b.paths.length} item(s) [${b.paths.slice(0, 5).join(", ")}${b.paths.length > 5 ? ", …" : ""}] -> ${b.dest}${b.overwrite ? " (overwrite)" : ""}`);
+      await op(req, b.mode, `${b.paths.length} item(s) [${b.paths.slice(0, 5).join(", ")}${b.paths.length > 5 ? ", …" : ""}] -> ${b.dest}${b.overwrite ? " (overwrite)" : ""}`, [...b.paths, b.dest]);
       return { taskId: task.id };
     });
 
     app.post("/delete", async (req) => {
       const b = DeleteBody.parse(req.body);
       if (b.paths.some(isShareRoot)) throw new AppError("INVALID_REQUEST", "Shared folders can't be deleted here.");
+      for (const p of b.paths) await guardTree(s, req, p);
       const dsmTaskId = await files().deleteStart(dsmOf(req), b.paths);
-      const task = s.tasks.add({ owner: req.appSession!.id, username: req.appSession!.username, kind: "delete", dsmTaskId, label: `${b.paths.length} item(s)` });
-      op(req, "delete", `${b.paths.length} item(s) [${b.paths.slice(0, 5).join(", ")}${b.paths.length > 5 ? ", …" : ""}]`);
+      const task = s.tasks.add({ owner: req.appSession!.id, username: req.appSession!.username, kind: "delete", dsmTaskId, label: `${b.paths.length} item(s)`, paths: b.paths });
+      await op(req, "delete", `${b.paths.length} item(s) [${b.paths.slice(0, 5).join(", ")}${b.paths.length > 5 ? ", …" : ""}]`, b.paths);
       return { taskId: task.id };
     });
 
@@ -105,7 +121,11 @@ export const opsRoutes =
       const t = s.tasks.get(id, req.appSession!.id, ["copy", "move", "delete"]);
       try {
         const st = t.kind === "delete" ? await files().deleteStatus(dsmOf(req), t.dsmTaskId) : await files().copyMoveStatus(dsmOf(req), t.dsmTaskId);
-        if (st.finished) s.tasks.remove(t.id);
+        if (st.finished) {
+          s.tasks.remove(t.id);
+          // Locks on deleted folders go too, so a new folder with the same name isn't locked.
+          if (t.kind === "delete" && t.paths) await s.locks.forgetUnder(t.username, t.paths);
+        }
         // `current` is a path the user's own task is touching; safe to show them.
         return { kind: t.kind, finished: st.finished, progress: st.finished ? 1 : st.progress, current: st.current };
       } catch (err) {
@@ -119,13 +139,14 @@ export const opsRoutes =
       const t = s.tasks.get(id, req.appSession!.id, ["copy", "move", "delete"]);
       await files().stopTask(dsmOf(req), t.kind === "delete" ? "delete" : "copymove", t.dsmTaskId);
       s.tasks.remove(t.id);
-      op(req, "cancel", t.kind);
+      await op(req, "cancel", t.kind, []);
       return { cancelled: true };
     });
 
     // --- Search (DSM's own search, run as the user) --------------------------
     app.post("/search", async (req) => {
       const b = SearchBody.parse(req.body);
+      await guardPath(s, req, b.path);
       const dsmTaskId = await files().searchStart(dsmOf(req), b.path, b.query);
       const task = s.tasks.add({ owner: req.appSession!.id, username: req.appSession!.username, kind: "search", dsmTaskId, label: b.path });
       return { searchId: task.id };
@@ -136,7 +157,9 @@ export const opsRoutes =
       const q = SearchQuery.parse(req.query);
       const t = s.tasks.get(id, req.appSession!.id, ["search"]);
       const l = await files().searchList(dsmOf(req), t.dsmTaskId, q.offset, q.limit);
-      return { ...l, items: withRefs(s, req, l.items) };
+      // Nothing inside a locked folder, and not the locked folder itself.
+      const p = await presentItems(s, req, l.items, { dropRoots: true });
+      return { ...l, total: l.total - p.dropped, items: p.items };
     });
 
     app.delete("/search/:id", async (req) => {
@@ -152,6 +175,7 @@ export const opsRoutes =
       const { r } = RefsQuery.parse(req.query);
       const paths = r.map((ref) => pathFromRef(s, req, ref));
       if (paths.length > 200) throw new AppError("INVALID_REQUEST", "Too many items for one zip (max 200).");
+      for (const p of paths) await guardTree(s, req, p);
       const res = await files().downloadZip(dsmOf(req), paths);
       reply.raw.on("close", () => res.body.destroy());
       const name = paths.length === 1 ? baseName(paths[0]!) : baseName(parentOf(paths[0]!)) || "download";
@@ -167,6 +191,7 @@ export const opsRoutes =
     // --- Chunked uploads ----------------------------------------------------
     app.post("/uploads", async (req) => {
       const b = UploadCreate.parse(req.body);
+      await guardPath(s, req, b.dest);
       const st = await s.uploads!.create(req.appSession!.id, req.appSession!.username, b);
       return { ...st, chunkSize: 32 * 1024 * 1024 };
     });
@@ -185,7 +210,7 @@ export const opsRoutes =
     app.post("/uploads/:id/complete", async (req) => {
       const { id } = IdParam.parse(req.params);
       const st = s.uploads!.complete(id, req.appSession!.id, dsmOf(req));
-      op(req, "upload", `${st.dest}/${st.name} (${st.size} bytes)`);
+      await op(req, "upload", `${st.dest}/${st.name} (${st.size} bytes)`, [st.dest]);
       return st;
     });
 
@@ -203,11 +228,12 @@ export const opsRoutes =
     // --- Favourites (bookmarks only; never grant access) --------------------
     app.get("/favourites", async (req) => {
       const rows = await s.db.select().from(favourites).where(eq(favourites.username, userKey(req))).orderBy(favourites.name);
-      return { items: withRefs(s, req, rows.map((r) => ({ path: r.path, name: r.name, isDir: r.isDir }))) };
+      return { items: (await presentItems(s, req, rows.map((r) => ({ path: r.path, name: r.name, isDir: r.isDir })))).items };
     });
 
     app.post("/favourites", async (req) => {
       const b = FavBody.parse(req.body);
+      await guardPath(s, req, b.path);
       const user = userKey(req);
       const count = (await s.db.select({ p: favourites.path }).from(favourites).where(eq(favourites.username, user))).length;
       if (count >= MAX_FAVOURITES) throw new AppError("CONFLICT", `You can keep up to ${MAX_FAVOURITES} favourites.`);
@@ -230,11 +256,14 @@ export const opsRoutes =
     // shared computer after sign-out. Display only; never used for access.
     app.get("/recents", async (req) => {
       const rows = await s.db.select().from(recents).where(eq(recents.username, userKey(req))).orderBy(desc(recents.openedAt)).limit(MAX_RECENTS);
-      return { items: withRefs(s, req, rows.map((r) => ({ path: r.path, name: r.name, isDir: false, modifiedAt: r.modifiedAt ?? undefined }))) };
+      const shown = await presentItems(s, req, rows.map((r) => ({ path: r.path, name: r.name, isDir: false, modifiedAt: r.modifiedAt ?? undefined })), { dropRoots: true });
+      return { items: shown.items };
     });
 
     app.post("/recents", async (req) => {
       const b = RecentBody.extend({ modifiedAt: z.number().int().min(0).max(4_102_444_800).optional() }).parse(req.body);
+      // Files inside locked folders are never remembered.
+      if (await s.locks.inLockedArea(req.appSession!.username, b.path)) return { ok: true };
       const user = userKey(req);
       await s.db
         .insert(recents)

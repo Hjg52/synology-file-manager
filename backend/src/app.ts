@@ -23,8 +23,10 @@ import { authRoutes } from "./routes/auth.js";
 import { fileRoutes } from "./routes/files.js";
 import { systemRoutes } from "./routes/system.js";
 import { opsRoutes } from "./routes/ops.js";
+import { lockRoutes } from "./routes/locks.js";
 import { TaskRegistry } from "./ops/tasks.js";
 import { UploadManager } from "./ops/uploads.js";
+import { FolderLocks, loadLockKey } from "./locks/locks.js";
 
 declare module "fastify" {
   interface FastifyRequest {
@@ -42,6 +44,8 @@ export interface AppDeps {
   /** Test hook: custom JWKS for Cloudflare Access. */
   cfJwks?: JWTVerifyGetKey;
   now?: () => number;
+  /** Test hook: folder-lock key instead of the key file. */
+  lockKey?: Buffer;
 }
 
 export interface Services {
@@ -56,6 +60,7 @@ export interface Services {
   db: Db;
   tasks: TaskRegistry;
   uploads: UploadManager | null;
+  locks: FolderLocks;
 }
 
 export async function buildApp(deps: AppDeps): Promise<{ app: FastifyInstance; services: Services }> {
@@ -117,7 +122,9 @@ export async function buildApp(deps: AppDeps): Promise<{ app: FastifyInstance; s
     : null;
   if (uploads) await uploads.init();
 
-  const services: Services = { config, dsm, files, sessions, crypto, audit, throttle, cookieName, db, tasks, uploads };
+  const locks = new FolderLocks(db, deps.lockKey ?? loadLockKey(config.FOLDER_LOCK_KEY_FILE ?? join(config.DATA_DIR, "folder-locks.key")), deps.now);
+
+  const services: Services = { config, dsm, files, sessions, crypto, audit, throttle, cookieName, db, tasks, uploads, locks };
 
   app.decorateRequest("edgeIdentity", null);
   app.decorateRequest("appSession", null);
@@ -222,6 +229,7 @@ export async function buildApp(deps: AppDeps): Promise<{ app: FastifyInstance; s
   await app.register(authRoutes(services), { prefix: "/api/auth" });
   await app.register(fileRoutes(services), { prefix: "/api/files" });
   await app.register(opsRoutes(services), { prefix: "/api/files" });
+  await app.register(lockRoutes(services), { prefix: "/api/files/locks" });
 
   // --- Static frontend (production) -----------------------------------------
   const staticDir = config.STATIC_DIR ? resolve(config.STATIC_DIR) : null;
