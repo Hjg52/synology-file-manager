@@ -33,9 +33,9 @@ Then in Access > Applications, add a self-hosted application for `files.<your-do
 sudo sh /volume1/docker/synology-file-manager/scripts/update-nas.sh
 ```
 
-It asks for a GitHub token with read access to the private repo (fine-grained, *Contents: read*). It downloads the **prebuilt app** that CI publishes for the latest `main` (GitHub release `nas-latest`, asset `sfm-bundle.tar.gz`) plus the matching repo files, keeps `.env`, builds a runtime-only image with `docker/Dockerfile.bundle` (seconds, no `npm install` on the NAS), then restarts the container. The old container keeps serving until the new image is ready. The token isn't saved or shown. Override `APP_DIR` or `PROJECT` with environment variables if yours differ. A copy saved outside the repo's folders (such as `update.sh` in the app folder) is never touched by the update.
+It asks for a GitHub token with read access to the private repo (fine-grained, *Contents: read*). It downloads branch **`nas-build`**: the latest `main` plus the prebuilt app (`bundle/sfm-bundle.tar.gz`, published with `scripts/publish-nas-build.sh`), keeps `.env`, builds a runtime-only image with `docker/Dockerfile.bundle` (seconds, no `npm install` on the NAS), then restarts the container. The old container keeps serving until the new image is ready. The token isn't saved or shown. Override `APP_DIR` or `PROJECT` with environment variables if yours differ. A copy saved outside the repo's folders (such as `update.sh` in the app folder) is never touched by the update.
 
-Why prebuilt: building from source on a DS223 (2 GB RAM, slow disk) runs two `npm ci` installs in parallel and can take 10+ minutes or stall. After a push, wait for the GitHub Actions run to finish (about 3 minutes) before updating.
+Why prebuilt: building from source on a DS223 (2 GB RAM, slow disk) runs two `npm ci` installs in parallel and can take 10+ minutes or stall. No GitHub Actions minutes are needed: the bundle is built where the code is developed and pushed to the `nas-build` branch.
 
 **By hand:**
 1. Update the code in the project folder (`sudo git pull`, or copy a fresh ZIP from GitHub over it, keeping `.env`).

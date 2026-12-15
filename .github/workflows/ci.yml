@@ -1,9 +1,10 @@
 name: CI
 
+# Manual only: the account has no spare GitHub Actions minutes. Run it from
+# the Actions tab when wanted. Tests run locally before every push, and the
+# NAS build is published by scripts/publish-nas-build.sh (no Actions needed).
 on:
-  push:
-    branches: [main]
-  pull_request:
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -40,31 +41,3 @@ jobs:
           cache-from: type=gha
           cache-to: type=gha,mode=max
 
-  # Prebuilt app for the NAS: compiled JS + pure-JS production dependencies.
-  # scripts/update-nas.sh downloads it, so the DS223 never runs npm or a build.
-  bundle:
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    needs: test
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
-    concurrency:
-      group: nas-bundle
-      cancel-in-progress: false
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 24
-          cache: npm
-      - run: npm ci
-      - run: sh scripts/build-bundle.sh
-      - name: Publish rolling "nas-latest" release
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          gh release delete nas-latest --yes --cleanup-tag || true
-          gh release create nas-latest sfm-bundle.tar.gz \
-            --target "$GITHUB_SHA" --prerelease \
-            --title "NAS build (latest main)" \
-            --notes "Prebuilt app for the NAS, built from ${GITHUB_SHA}. Replaced automatically on every push to main. Install with scripts/update-nas.sh."
