@@ -4,6 +4,9 @@ import { buildApp, type AppDeps, type Services } from "../src/app.js";
 import { loadConfig } from "../src/config.js";
 import { openDb, type Db } from "../src/db/client.js";
 import { FakeDsm } from "./fakeDsm.js";
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 
 export const SECRET = "test-secret-test-secret-test-secret-0123456789";
 
@@ -30,6 +33,9 @@ export async function makeHarness(env: Record<string, string> = {}, extra: Parti
     // Pin the timeouts the session tests were written against.
     SESSION_IDLE_MINUTES: "30",
     SESSION_ABSOLUTE_HOURS: "12",
+    // Own data dir per harness: test files run in parallel and the app wipes
+    // its temp folders at start-up.
+    DATA_DIR: mkdtempSync(join(tmpdir(), "sfm-data-")),
     ...env,
   });
   const { app, services } = await buildApp({ config, db, logger: pino({ level: "silent" }), now: () => clock.now, lockKey: Buffer.alloc(32, 7), ...extra });

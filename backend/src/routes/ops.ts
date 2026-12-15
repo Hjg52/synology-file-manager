@@ -8,7 +8,7 @@ import { baseName, contentDisposition, DsmPath, FileName } from "../security/pat
 import { CHUNK_MAX_BYTES } from "../ops/uploads.js";
 import { requireSession } from "./guard.js";
 import { pathFromRef, refFor, RefsQuery } from "../security/refs.js";
-import { guardPath, guardTree, presentItems, vaultAt } from "./locks.js";
+import { guardBusyTree, guardPath, guardTree, presentItems, vaultAt } from "./locks.js";
 
 /**
  * Write operations and other per-user features. Every NAS call uses the
@@ -83,6 +83,7 @@ export const opsRoutes =
       const b = RenameBody.parse(req.body);
       if (isShareRoot(b.path)) throw new AppError("INVALID_REQUEST", "Shared folders can only be renamed in DSM.");
       await guardPath(s, req, b.path);
+      guardBusyTree(s, b.path);
       const v = await vaultAt(s, req, b.path);
       if (v && v.rel) {
         const item = await s.vaults!.rename(dsmOf(req), v.lock, v.fk, v.rel, b.name);

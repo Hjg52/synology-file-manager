@@ -10,7 +10,7 @@ import { AppError } from "../errors.js";
 import type { DsmSession } from "../synology/client.js";
 import { safeErr } from "../synology/client.js";
 import type { FileItem, FileStation } from "../synology/filestation.js";
-import type { FolderLocks, Lock } from "../locks/locks.js";
+import { lockedError, type FolderLocks, type Lock } from "../locks/locks.js";
 import {
   BLOB_RE, CHUNK, DecryptStream, EncryptStream, HEADER_LEN, INDEX_SLOTS, VAULT_HEADER, cipherRange, cipherSize, isVaultInternal, newBlobId, openIndex,
   sameHash, sealIndex, unwrapKey, wrapKey, type IndexEntry, type VaultHeader, type VaultIndex, type VaultState,
@@ -75,6 +75,8 @@ const extOf = (name: string) => (name.lastIndexOf(".") > 0 ? name.slice(name.las
 export class Vaults {
   private readonly loaded = new Map<string, Loaded>();
   private readonly jobs = new Map<string, JobStatus>();
+  /** Folder of each vault job, so the app can shut everyone out while it runs. */
+  private readonly jobRoots = new Map<string, string>();
   private readonly log: Logger;
 
   constructor(
@@ -267,7 +269,16 @@ export class Vaults {
     const lock = await this.locks.covering(username, path);
     if (!lock?.vaultId) return null;
     const fk = this.locks.keyFor(sessionId, lock.id);
-    if (!fk) return null; // still locked: the lock guard refuses it
+    if (!fk) {
+      // Unlocked on this device before the folder became encrypted, so this
+      // session has no key. Treating it as a plain folder would show it empty
+      // and let uploads land unencrypted: lock it and ask for the password.
+      if (this.locks.isUnlocked(sessionId, lock.id)) {
+        this.locks.lock(sessionId, lock.id);
+        throw lockedError();
+      }
+      return null; // still locked: the lock guard refuses it
+    }
     const job = this.jobs.get(lock.vaultId);
     if (job?.running) throw new AppError("BUSY", `This folder is being ${job.kind === "decrypt" ? "decrypted" : "encrypted"} (${job.done} of ${job.total} files). Try again when it has finished.`);
     const idx = await this.loadIndex(dsm, lock, fk);
@@ -461,6 +472,11 @@ export class Vaults {
     return vaultId ? (this.jobs.get(vaultId) ?? null) : null;
   }
 
+  /** Folders being encrypted or decrypted right now (any user). */
+  busyRoots(): string[] {
+    return [...this.jobs].filter(([, st]) => st.running).map(([id]) => this.jobRoots.get(id)!).filter(Boolean);
+  }
+
   /** Panic button: running jobs of these folders stop before their next file. */
   stop(vaultIds: (string | null)[]): void {
     for (const id of vaultIds) {
@@ -474,6 +490,7 @@ export class Vaults {
     if (prev?.running) throw new AppError("CONFLICT", "This folder is already being converted.");
     const st: JobStatus = { kind, running: true, done: 0, total: 0, bytesDone: 0, bytesTotal: 0 };
     this.jobs.set(lock.vaultId!, st);
+    this.jobRoots.set(lock.vaultId!, lock.path);
     void run(st)
       .catch((err: unknown) => {
         st.error = err instanceof AppError ? err.message : "Something went wrong. Press Resume to continue where it stopped.";
