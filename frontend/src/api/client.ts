@@ -83,6 +83,8 @@ export interface SessionInfo {
   idleTimeoutMs?: number;
   /** Passkey sign-in is available on this server. */
   passkeys?: boolean;
+  /** Server version; the page reloads itself if it is older. */
+  version?: string;
 }
 
 export interface PasskeyInfo {
