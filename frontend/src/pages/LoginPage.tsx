@@ -5,6 +5,7 @@ import { ArrowLeft, Fingerprint, KeyRound, ShieldCheck } from "lucide-react";
 import { ApiError, endpoints } from "../api/client";
 import { useAuth } from "../lib/auth";
 import { passkeysSupported, signInWithPasskey } from "../lib/passkey";
+import { usePinPrompt } from "../components/PinPrompt";
 import { Button, Field, Input, Logo, Notice } from "../components/ui";
 
 export function LoginPage() {
@@ -24,13 +25,14 @@ export function LoginPage() {
 
   const notReady = status.data && (!status.data.configured || !status.data.dsm.reachable);
 
+  const [pinPrompt, askPin] = usePinPrompt();
   const showPasskey = passkeys && passkeysSupported() && step === "password";
 
   async function passkey() {
     setError(undefined);
     setBusy(true);
     try {
-      signedIn(await signInWithPasskey());
+      signedIn(await signInWithPasskey(askPin));
     } catch (err) {
       setError((err as Error).message);
     } finally {
@@ -65,6 +67,7 @@ export function LoginPage() {
 
   return (
     <div className="flex min-h-full flex-col">
+      {pinPrompt}
       <header className="px-6 py-5">
         <Logo />
       </header>

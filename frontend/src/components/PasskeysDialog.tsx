@@ -5,6 +5,7 @@ import { ApiError, endpoints } from "../api/client";
 import { addPasskey, passkeysSupported } from "../lib/passkey";
 import { Modal } from "./Dialogs";
 import { Button, Field, Input, Notice } from "./ui";
+import { usePinPrompt } from "./PinPrompt";
 
 const when = (t: number | null) => (t ? new Date(t).toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" }) : "never");
 
@@ -35,6 +36,7 @@ export function PasskeysDialog({ onClose }: { onClose: () => void }) {
   const [error, setError] = useState<string>();
   const [done, setDone] = useState<string>();
 
+  const [pinPrompt, askPin] = usePinPrompt();
   const refresh = () => qc.invalidateQueries({ queryKey: ["passkeys"] });
 
   async function submit(e: FormEvent) {
@@ -42,7 +44,7 @@ export function PasskeysDialog({ onClose }: { onClose: () => void }) {
     setError(undefined);
     setBusy(true);
     try {
-      await addPasskey({ password, name: name.trim() || "Passkey", ...(needOtp ? { otp: otp.trim() } : {}) });
+      await addPasskey({ password, name: name.trim() || "Passkey", ...(needOtp ? { otp: otp.trim() } : {}) }, askPin);
       setPassword("");
       setOtp("");
       setNeedOtp(false);
@@ -75,6 +77,7 @@ export function PasskeysDialog({ onClose }: { onClose: () => void }) {
   const items = list.data?.items ?? [];
   return (
     <Modal title="Passkeys" onClose={onClose}>
+      {pinPrompt}
       <div className="space-y-4 pb-4 text-[13px]">
         <p className="text-ink-2">
           Sign in with Face ID, Touch ID or your device PIN instead of your password and verification code. The passkey also counts as your second step, so no
@@ -93,7 +96,7 @@ export function PasskeysDialog({ onClose }: { onClose: () => void }) {
                 <div className="min-w-0 flex-1">
                   <p className="truncate font-medium">{p.name}</p>
                   <p className="text-xs text-ink-3">
-                    Added {when(p.createdAt)} · last used {when(p.lastUsedAt)}
+                    {p.keySource === "device" ? "Only on the device where it was set up · " : ""}Added {when(p.createdAt)} · last used {when(p.lastUsedAt)}
                   </p>
                 </div>
                 <Button size="sm" variant="ghost" aria-label={`Remove ${p.name}`} onClick={() => void remove(p.id)}>
@@ -144,7 +147,8 @@ export function PasskeysDialog({ onClose }: { onClose: () => void }) {
           </form>
         )}
         <p className="text-xs text-ink-3">
-          A passkey only works on a device that has signed in here with your password and code at least once. After the panic button, every device needs your
+          Passkeys from Apple Passwords or Google work on all your devices. Passkeys from Bitwarden and similar apps also need a PIN, only work in the browser or
+          home-screen app where you set them up, and need setting up again after the panic button. A passkey only works on a device that has signed in here with your password and code at least once. After the panic button, every device needs your
           password and code once more before its passkey works again. If you change your NAS password, passkeys are removed the next time they're used; set them
           up again.
         </p>

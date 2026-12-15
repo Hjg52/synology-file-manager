@@ -4,7 +4,7 @@ import { SessionCrypto } from "../sessions/crypto.js";
 import { z } from "zod";
 import { AppError } from "../errors.js";
 import { clearSessionCookie, deviceCookieName, setDeviceCookie, setSessionCookie, type Services } from "../app.js";
-import { BROWSER_TRUST_DAYS } from "../passkeys/passkeys.js";
+import { BROWSER_TRUST_DAYS, DEVICE_KEY_TRUST_DAYS } from "../passkeys/passkeys.js";
 import { requireSession } from "./guard.js";
 
 const LoginBody = z.object({
@@ -25,6 +25,12 @@ const PasskeyAssertion = z.object({
   response: z.object({ id: z.string().min(1).max(1024), rawId: z.string().max(1024), type: z.literal("public-key"), response: z.record(z.string(), z.unknown()) }).passthrough(),
   /** PRF output (base64url), from the authenticator via the browser. */
   prf: z.string().regex(/^[A-Za-z0-9_-]{43,88}$/).optional(),
+  /** What the browser reported about PRF (no secrets), shown if set-up fails. */
+  diag: z.string().regex(/^[\w ,:=.()/-]{0,200}$/).optional(),
+  /** "device": `prf` is from this browser's own key, not the passkey (TD-033). */
+  keySource: z.enum(["prf", "device"]).default("prf"),
+  /** PIN for browser-key passkeys (TD-033); never stored. */
+  pin: z.string().regex(/^\d{4,6}$/, "The PIN must be 4-6 digits.").optional(),
 });
 
 const PasskeyStart = z.object({
@@ -107,7 +113,7 @@ export const authRoutes =
         const body = PasskeyAssertion.parse(req.body);
         let found;
         try {
-          found = await pk.verifyLogin(body.response as never, body.prf);
+          found = await pk.verifyLogin(body.response as never, body.prf, body.pin);
         } catch (err) {
           s.audit.record({ event: "login", outcome: "failure", ip: req.ip, detail: "passkey not accepted" });
           throw err;
@@ -119,12 +125,13 @@ export const authRoutes =
           s.audit.record({ event: "login", outcome: "failure", username, ip: req.ip, detail: "passkey, throttled" });
           throw new AppError("TOO_MANY_ATTEMPTS", `Too many failed attempts. Try again in ${Math.ceil(wait / 60000)} minute(s).`);
         }
-        if (!(await pk.browserTrusted(req.cookies[deviceCookieName(s.config.COOKIE_SECURE)], username))) {
+        const maxDays = found.keySource === "device" ? DEVICE_KEY_TRUST_DAYS : BROWSER_TRUST_DAYS;
+        if (!(await pk.browserTrusted(req.cookies[deviceCookieName(s.config.COOKIE_SECURE)], username, maxDays))) {
           secret.password = "";
           s.audit.record({ event: "login", outcome: "failure", username, ip: req.ip, detail: "passkey: browser needs password sign-in" });
           throw new AppError(
             "FORBIDDEN",
-            "Sign in with your password and verification code on this device first. This is needed once per device after the panic button, on a device that hasn't signed in with a password yet, or after 90 days without use.",
+            `Sign in with your password and verification code on this device first. This is needed once per device after the panic button, on a device that hasn't signed in with a password yet, or after ${maxDays} days without use.`,
           );
         }
         await replaceExisting(req);
@@ -203,7 +210,7 @@ export const authRoutes =
       const body = PasskeyAssertion.parse(req.body);
       const key = SessionCryptoHash(session.id);
       try {
-        const out = await pk.finishRegistration(key, body.response as never, body.prf);
+        const out = await pk.finishRegistration(key, body.response as never, body.prf, body.keySource, body.pin);
         if (out.done) s.audit.record({ event: "passkey_added", outcome: "success", username: session.username, ip: req.ip });
         reply.header("cache-control", "no-store");
         return out.done ? { done: true } : { done: false, options: out.options, prfSalt: pk.prfSalt };
@@ -219,7 +226,7 @@ export const authRoutes =
       const body = PasskeyAssertion.parse(req.body);
       const key = SessionCryptoHash(session.id);
       try {
-        await pk.finishPrf(key, body.response as never, body.prf);
+        await pk.finishPrf(key, body.response as never, body.prf, body.diag, body.keySource, body.pin);
       } catch (err) {
         pk.cancelEnrolment(key);
         throw err;

@@ -1,4 +1,4 @@
-import { createCipheriv, createDecipheriv, createHash, hkdfSync, randomBytes } from "node:crypto";
+import { createCipheriv, createDecipheriv, createHash, hkdfSync, randomBytes, scrypt } from "node:crypto";
 import { and, asc, eq, lt } from "drizzle-orm";
 import {
   generateAuthenticationOptions,
@@ -32,6 +32,10 @@ const ENROL_TTL_MS = 5 * 60_000;
 const MAX_PENDING = 200;
 const MAX_PER_USER = 10;
 const MAX_BROWSERS_PER_USER = 20;
+/** Wrong-key unlocks in a row before a passkey is deleted. */
+const MAX_FAILURES = 5;
+/** Browser-key (no-PRF) passkeys need password + code after this long unused (TD-033). */
+export const DEVICE_KEY_TRUST_DAYS = 30;
 /** A browser that hasn't signed in for this long must use password + code again. */
 export const BROWSER_TRUST_DAYS = 90;
 
@@ -49,11 +53,17 @@ interface Enrolment {
   expires: number;
   /** Set after create(): the new credential, waiting for its PRF output. */
   cred?: WebAuthnCredential;
+  /** Which passkey provider saved it (AAGUID), for the error message only. */
+  aaguid?: string;
 }
+
+export type KeySource = "prf" | "device";
 
 export interface PasskeyInfo {
   id: string;
   name: string;
+  /** "device": only works in the browser where it was set up (TD-033). */
+  keySource: KeySource;
   createdAt: number;
   lastUsedAt: number | null;
 }
@@ -84,7 +94,7 @@ export class Passkeys {
 
   async list(username: string): Promise<PasskeyInfo[]> {
     const rows = await this.db.select().from(passkeys).where(eq(passkeys.username, username));
-    return rows.map((r) => ({ id: r.id, name: r.name, createdAt: r.createdAt, lastUsedAt: r.lastUsedAt ?? null })).sort((a, b) => a.createdAt - b.createdAt);
+    return rows.map((r) => ({ id: r.id, name: r.name, keySource: r.keySource as KeySource, createdAt: r.createdAt, lastUsedAt: r.lastUsedAt ?? null })).sort((a, b) => a.createdAt - b.createdAt);
   }
 
   async remove(username: string, id: string): Promise<boolean> {
@@ -112,11 +122,11 @@ export class Passkeys {
     return token;
   }
 
-  async browserTrusted(token: string | undefined, username: string): Promise<boolean> {
+  async browserTrusted(token: string | undefined, username: string, maxDays = BROWSER_TRUST_DAYS): Promise<boolean> {
     if (!token) return false;
     const [row] = await this.db.select().from(trustedBrowsers).where(eq(trustedBrowsers.idHash, hash(token)));
     if (!row || row.username !== username) return false;
-    if (row.lastUsedAt < this.now() - BROWSER_TRUST_DAYS * 86_400_000) return false;
+    if (row.lastUsedAt < this.now() - Math.min(maxDays, BROWSER_TRUST_DAYS) * 86_400_000) return false;
     await this.db.update(trustedBrowsers).set({ lastUsedAt: this.now() }).where(eq(trustedBrowsers.idHash, row.idHash));
     return true;
   }
@@ -159,7 +169,7 @@ export class Passkeys {
    * the passkey is saved; otherwise one more Face ID / PIN prompt is needed
    * to get it, and the returned options are for that.
    */
-  async finishRegistration(sessionKey: string, response: RegistrationResponseJSON, prf: string | undefined): Promise<{ done: true } | { done: false; options: PublicKeyCredentialRequestOptionsJSON }> {
+  async finishRegistration(sessionKey: string, response: RegistrationResponseJSON, prf: string | undefined, source: KeySource = "prf", pin?: string): Promise<{ done: true } | { done: false; options: PublicKeyCredentialRequestOptionsJSON }> {
     const e = this.enrolment(sessionKey);
     const v = await verifyRegistrationResponse({
       response,
@@ -170,8 +180,9 @@ export class Passkeys {
     }).catch(() => ({ verified: false as const }));
     if (!v.verified) throw new AppError("INVALID_REQUEST", "The passkey couldn't be verified. Try again.");
     e.cred = v.registrationInfo.credential;
+    e.aaguid = v.registrationInfo.aaguid;
     if (prf) {
-      await this.save(sessionKey, e, prf);
+      await this.save(sessionKey, e, prf, source, pin);
       return { done: true };
     }
     const options = await generateAuthenticationOptions({
@@ -185,7 +196,7 @@ export class Passkeys {
   }
 
   /** Step 3 (only when step 2 had no PRF output). */
-  async finishPrf(sessionKey: string, response: AuthenticationResponseJSON, prf: string | undefined): Promise<void> {
+  async finishPrf(sessionKey: string, response: AuthenticationResponseJSON, prf: string | undefined, diag?: string, source: KeySource = "prf", pin?: string): Promise<void> {
     const e = this.enrolment(sessionKey);
     if (!e.cred || response.id !== e.cred.id) throw new AppError("INVALID_REQUEST", "Use the passkey you just created.");
     const v = await verifyAuthenticationResponse({
@@ -201,10 +212,10 @@ export class Passkeys {
       this.enrolments.delete(sessionKey);
       throw new AppError(
         "INVALID_REQUEST",
-        "This passkey can't be used here: it doesn't support the PRF feature this app needs to keep your NAS password encrypted. Use an iPhone/iPad/Mac passkey (iOS/macOS 18 or later), Google Password Manager, or a recent security key. Remove the passkey you just made from your password manager.",
+        `This passkey can't be used here: it doesn't support the PRF feature this app needs to keep your NAS password encrypted. Use an iPhone/iPad/Mac passkey (iOS/macOS 18 or later), Google Password Manager, or a recent security key. Remove the passkey you just made from your password manager. (Details: ${providerName(e.aaguid)}${diag ? `, ${diag}` : ""})`,
       );
     }
-    await this.save(sessionKey, e, prf);
+    await this.save(sessionKey, e, prf, source, pin);
   }
 
   cancelEnrolment(sessionKey: string): void {
@@ -218,10 +229,11 @@ export class Passkeys {
     return e;
   }
 
-  private async save(sessionKey: string, e: Enrolment, prf: string): Promise<void> {
+  private async save(sessionKey: string, e: Enrolment, prf: string, source: KeySource, pin?: string): Promise<void> {
+    if (source === "device" && pin === undefined) throw new AppError("INVALID_REQUEST", "Choose a PIN for this passkey.");
     this.enrolments.delete(sessionKey);
     const cred = e.cred!;
-    const key = this.key(prf, cred.id);
+    const key = await this.key(prf, cred.id, source === "device" ? pin : undefined);
     const t = this.now();
     try {
       await this.db.insert(passkeys).values({
@@ -234,6 +246,7 @@ export class Passkeys {
         secretEnc: seal(key, JSON.stringify(e.secret), aad(e.username, cred.id)),
         createdAt: t,
         lastUsedAt: null,
+        keySource: source,
       });
     } finally {
       key.fill(0);
@@ -252,7 +265,7 @@ export class Passkeys {
   }
 
   /** Verifies a sign-in and opens the passkey's secret. */
-  async verifyLogin(response: AuthenticationResponseJSON, prf: string | undefined): Promise<{ id: string; username: string; secret: PasskeySecret }> {
+  async verifyLogin(response: AuthenticationResponseJSON, prf: string | undefined, pin?: string): Promise<{ id: string; username: string; keySource: KeySource; secret: PasskeySecret }> {
     const fail = () => new AppError("UNAUTHENTICATED", "That passkey wasn't accepted. Sign in with your password instead.");
     const [row] = await this.db.select().from(passkeys).where(eq(passkeys.id, response.id));
     const consume = (c: string) => {
@@ -278,27 +291,64 @@ export class Passkeys {
       requireUserVerification: true,
     }).catch(() => ({ verified: false, authenticationInfo: undefined }));
     if (!v.verified || !v.authenticationInfo) throw fail();
-    if (!prf) throw new AppError("INVALID_REQUEST", "This browser didn't unlock the passkey's key (PRF). Sign in with your password instead.");
-    const key = this.key(prf, row.id);
+    if (!prf) {
+      throw new AppError(
+        "INVALID_REQUEST",
+        row.keySource === "device"
+          ? "This passkey only works in the browser or home-screen app where it was set up. Sign in with your password here, then add a passkey on this device."
+          : "This browser didn't unlock the passkey's key (PRF). Sign in with your password instead.",
+      );
+    }
+    if (row.keySource === "device" && pin === undefined) throw new AppError("INVALID_REQUEST", "Enter your passkey PIN.");
+    const key = await this.key(prf, row.id, row.keySource === "device" ? pin : undefined);
     let secret: PasskeySecret;
     try {
       const plain = open(key, row.secretEnc, aad(row.username, row.id));
-      if (plain === null) throw fail();
+      if (plain === null) {
+        // Right passkey, wrong key: someone may be guessing. Too many in a row and it goes.
+        if (row.failures + 1 >= MAX_FAILURES) {
+          await this.drop(row.id);
+          throw new AppError("UNAUTHENTICATED", "This passkey failed to unlock too many times and has been removed. Sign in with your password and set it up again.");
+        }
+        await this.db.update(passkeys).set({ failures: row.failures + 1 }).where(eq(passkeys.id, row.id));
+        if (row.keySource === "device") {
+          const left = MAX_FAILURES - row.failures - 1;
+          throw new AppError(
+            "UNAUTHENTICATED",
+            `Wrong PIN, or this browser's key for the passkey is gone (for example after the panic button or clearing website data). ${left} ${left === 1 ? "try" : "tries"} left before the passkey is removed.`,
+          );
+        }
+        throw fail();
+      }
       secret = JSON.parse(plain) as PasskeySecret;
     } finally {
       key.fill(0);
     }
-    await this.db.update(passkeys).set({ counter: v.authenticationInfo.newCounter, lastUsedAt: this.now() }).where(eq(passkeys.id, row.id));
-    return { id: row.id, username: row.username, secret };
+    await this.db.update(passkeys).set({ counter: v.authenticationInfo.newCounter, lastUsedAt: this.now(), failures: 0 }).where(eq(passkeys.id, row.id));
+    return { id: row.id, username: row.username, keySource: row.keySource as KeySource, secret };
   }
 
   // --- helpers ---------------------------------------------------------------------
 
-  private key(prf: string, credId: string): Buffer {
+  /**
+   * Key for a passkey's secret. Browser-key passkeys (TD-033) also mix in a
+   * PIN, stretched with scrypt, so the browser's key alone isn't enough; the
+   * PIN is never stored and wrong guesses count towards MAX_FAILURES.
+   */
+  private async key(prf: string, credId: string, pin?: string): Promise<Buffer> {
     const out = Buffer.from(prf, "base64url");
     if (out.length < 32) throw new AppError("INVALID_REQUEST", "Invalid passkey key.");
-    const ikm = Buffer.concat([out, this.serverKey]);
+    const parts = [out, this.serverKey];
+    if (pin !== undefined) {
+      parts.push(
+        await new Promise<Buffer>((resolve, reject) =>
+          scrypt(pin, `sfm-passkey-pin|${credId}`, 32, { N: 1 << 15, r: 8, p: 1, maxmem: 64 * 1024 * 1024 }, (err, k) => (err ? reject(err) : resolve(k))),
+        ),
+      );
+    }
+    const ikm = Buffer.concat(parts);
     out.fill(0);
+    parts[2]?.fill(0);
     const k = Buffer.from(hkdfSync("sha256", ikm, Buffer.from(credId, "utf8"), Buffer.from("passkey-secret-v1"), 32));
     ikm.fill(0);
     return k;
@@ -310,6 +360,22 @@ export class Passkeys {
     for (const [k, e] of this.enrolments) if (e.expires <= t) this.enrolments.delete(k);
   }
 }
+
+/** Well-known passkey providers (public AAGUIDs), to make the PRF error actionable. */
+const PROVIDERS: Record<string, string> = {
+  "fbfc3007-154e-4ecc-8c0b-6e020557d7bd": "Apple Passwords (iCloud Keychain)",
+  "dd4ec289-e01d-41c9-bb89-70fa845d4bf2": "Apple Passwords (iCloud Keychain, managed)",
+  "00000000-0000-0000-0000-000000000000": "provider not reported",
+  "bada5566-a7aa-401f-bd96-45619a55120d": "1Password",
+  "d548826e-79b4-db40-a3d8-11116f7e8349": "Bitwarden",
+  "531126d6-e717-415c-9320-3d9aa6981239": "Dashlane",
+  "50726f74-6f6e-5061-7373-50726f746f6e": "Proton Pass",
+  "ea9b8d66-4d01-1d21-3ce4-b6b48cb575d4": "Google Password Manager",
+  "08987058-cadc-4b81-b6e1-30de50dcbe96": "Windows Hello",
+  "9ddd1817-af5a-4672-a2b9-3e3dd95000a9": "Windows Hello",
+  "6028b017-b1d4-4c02-b4b3-afcdafc96bb2": "Windows Hello",
+};
+const providerName = (aaguid: string | undefined) => (aaguid ? (PROVIDERS[aaguid] ?? `provider ${aaguid}`) : "provider unknown");
 
 const hash = (token: string) => createHash("sha256").update(token, "utf8").digest("hex");
 

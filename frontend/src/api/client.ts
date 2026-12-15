@@ -88,10 +88,11 @@ export interface SessionInfo {
 export interface PasskeyInfo {
   id: string;
   name: string;
+  keySource: "prf" | "device";
   createdAt: number;
   lastUsedAt: number | null;
 }
-type Assertion = { response: unknown; prf?: string };
+type Assertion = { response: unknown; prf?: string; diag?: string; keySource?: "prf" | "device"; pin?: string };
 
 export interface SystemStatus {
   /** True when the server withheld details because nobody is signed in. */

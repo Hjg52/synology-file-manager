@@ -125,12 +125,12 @@ describe("passkeys", () => {
     return post("/api/auth/passkeys/prf", auth.get(f.options!, f.prfSalt), s.cookie, s.csrf);
   };
 
-  const passkeyLogin = async (auth: SoftAuthenticator, override: { prf?: string } = {}) => {
+  const passkeyLogin = async (auth: SoftAuthenticator, override: { prf?: string } = {}, extra: Record<string, unknown> = {}) => {
     const o = await post("/api/auth/passkey/options", {});
     expect(o.statusCode).toBe(200);
     const { options, prfSalt } = o.json() as { options: { challenge: string; allowCredentials?: [] }; prfSalt: string };
     expect(options.allowCredentials ?? []).toEqual([]); // no account names revealed
-    const a = auth.get(options, prfSalt, 0, override);
+    const a = { ...auth.get(options, prfSalt, 0, override), ...extra };
     return { res: await post("/api/auth/passkey/login", a), assertion: a };
   };
 
@@ -184,7 +184,81 @@ describe("passkeys", () => {
     const r = await enrol(auth, s, "alice-pw");
     expect(r.statusCode).toBe(400);
     expect(r.json().error.message).toMatch(/PRF/);
+    expect(r.json().error.message).toMatch(/Details: provider not reported/);
     expect(h.db.$client.prepare("SELECT count(*) n FROM passkeys").get()).toEqual({ n: 0 });
+  });
+
+  it("passkeys without PRF (Bitwarden) work with this browser's own key, in this browser only", async () => {
+    const auth = new SoftAuthenticator(undefined, undefined, false);
+    const browserKey = b64u(randomBytes(32));
+    const s = await signIn("carol", "carol-pw", "123456");
+    const start = await post("/api/auth/passkeys/start", { password: "carol-pw", otp: "123456", name: "Bitwarden" }, s.cookie, s.csrf);
+    const { options } = start.json() as { options: { challenge: string } };
+    const fin = (await post("/api/auth/passkeys/finish", auth.create(options), s.cookie, s.csrf)).json() as { options: { challenge: string; allowCredentials: { id: string }[] } };
+    const got = auth.get(fin.options);
+    // A PIN is required for browser-key passkeys.
+    expect((await post("/api/auth/passkeys/prf", { ...got, prf: browserKey, keySource: "device" }, s.cookie, s.csrf)).statusCode).toBe(400);
+    const fin2 = (await post("/api/auth/passkeys/start", { password: "carol-pw", otp: "123456", name: "Bitwarden" }, s.cookie, s.csrf)).json() as { options: { challenge: string } };
+    auth.creds = [];
+    const f2 = (await post("/api/auth/passkeys/finish", auth.create(fin2.options), s.cookie, s.csrf)).json() as { options: { challenge: string } };
+    const saved = await post("/api/auth/passkeys/prf", { ...auth.get(f2.options), prf: browserKey, keySource: "device", pin: "4821" }, s.cookie, s.csrf);
+    expect(saved.statusCode, saved.body).toBe(200);
+    expect(JSON.stringify(h.db.$client.prepare("SELECT * FROM passkeys").all())).not.toContain("4821");
+    const list = await h.app.inject({ method: "GET", url: "/api/auth/passkeys", ...authed(s.cookie) });
+    expect(list.json().items[0]).toMatchObject({ name: "Bitwarden", keySource: "device" });
+
+    // Same browser + PIN: works, and DSM skips the code.
+    const dev = { keySource: "device", pin: "4821" };
+    h.dsm.logins = [];
+    expect((await passkeyLogin(auth, { prf: browserKey }, dev)).res.statusCode).toBe(200);
+    expect(h.dsm.logins).toEqual([{ account: "carol", otp: false, device: true }]);
+    // No PIN, or a wrong one.
+    expect((await passkeyLogin(auth, { prf: browserKey }, { keySource: "device" })).res.json().error.message).toMatch(/PIN/);
+    const wrong = (await passkeyLogin(auth, { prf: browserKey }, { ...dev, pin: "0000" })).res;
+    expect(wrong.statusCode).toBe(401);
+    expect(wrong.json().error.message).toMatch(/Wrong PIN.*4 tries left/);
+    expect((await passkeyLogin(auth, { prf: browserKey }, dev)).res.statusCode).toBe(200);
+    // A browser without the key (synced passkey on another device, or key wiped).
+    const none = (await passkeyLogin(auth, { prf: undefined })).res;
+    expect(none.statusCode).toBe(400);
+    expect(none.json().error.message).toMatch(/where it was set up/);
+    const other = (await passkeyLogin(auth, { prf: b64u(randomBytes(32)) }, dev)).res;
+    expect(other.statusCode).toBe(401);
+    expect(other.json().error.message).toMatch(/key for the passkey is gone/);
+  });
+
+  it("deletes a passkey after 5 wrong-key unlocks in a row", async () => {
+    const auth = new SoftAuthenticator();
+    const s = await signIn("alice", "alice-pw");
+    await enrol(auth, s, "alice-pw");
+    for (let i = 0; i < 4; i++) expect((await passkeyLogin(auth, { prf: b64u(randomBytes(32)) })).res.statusCode).toBe(401);
+    expect((await passkeyLogin(auth)).res.statusCode).toBe(200); // a success resets the count
+    for (let i = 0; i < 4; i++) await passkeyLogin(auth, { prf: b64u(randomBytes(32)) });
+    const last = (await passkeyLogin(auth, { prf: b64u(randomBytes(32)) })).res;
+    expect(last.json().error.message).toMatch(/too many times and has been removed/);
+    expect(h.db.$client.prepare("SELECT count(*) n FROM passkeys").get()).toEqual({ n: 0 });
+  });
+
+  it("browser-key passkeys need password + code after 30 days unused; PRF ones after 90", async () => {
+    const dev = new SoftAuthenticator(undefined, undefined, false);
+    const browserKey = b64u(randomBytes(32));
+    const s = await signIn("alice", "alice-pw");
+    const start = await post("/api/auth/passkeys/start", { password: "alice-pw", name: "Bitwarden" }, s.cookie, s.csrf);
+    const fin = (await post("/api/auth/passkeys/finish", dev.create((start.json() as { options: { challenge: string } }).options), s.cookie, s.csrf)).json() as { options: { challenge: string } };
+    expect((await post("/api/auth/passkeys/prf", { ...dev.get(fin.options), prf: browserKey, keySource: "device", pin: "1234" }, s.cookie, s.csrf)).statusCode).toBe(200);
+    const extra = { keySource: "device", pin: "1234" };
+    h.clock.now += 31 * 86_400_000;
+    const r = (await passkeyLogin(dev, { prf: browserKey }, extra)).res;
+    expect(r.statusCode).toBe(403);
+    expect(r.json().error.message).toMatch(/30 days/);
+    await signIn("alice", "alice-pw");
+    expect((await passkeyLogin(dev, { prf: browserKey }, extra)).res.statusCode).toBe(200);
+
+    const apple = new SoftAuthenticator();
+    const s2 = await signIn("alice", "alice-pw");
+    await enrol(apple, s2, "alice-pw");
+    h.clock.now += 31 * 86_400_000;
+    expect((await passkeyLogin(apple)).res.statusCode).toBe(200);
   });
 
   it("needs the right PRF output, a fresh challenge and the right site", async () => {
