@@ -294,4 +294,32 @@ describe("encrypted folders", () => {
     expect(l.statusCode).toBe(200);
     expect(l.json().encrypted).toBe(true);
   });
+
+  it("nobody can open or change anything in a folder while it is being converted", async () => {
+    const id = await setup();
+    const r = await login(h, "bob", "bob-pw");
+    const bob = { cookie: r.cookie!, csrf: r.body.csrfToken! };
+    const asBob = (url: string, payload: unknown) =>
+      h.app.inject({ method: "POST", url, cookies: { "__Host-sfm_session": bob.cookie }, headers: { "x-csrf-token": bob.csrf }, payload: payload as never });
+    // Pretend step 1 is running on /home/Notes.
+    const v = h.services.vaults as unknown as { jobs: Map<string, unknown>; jobRoots: Map<string, string> };
+    v.jobs.set("job-x", { kind: "encrypt", running: true, done: 0, total: 1, bytesDone: 0, bytesTotal: 0 });
+    v.jobRoots.set("job-x", "/home/Notes/Tax");
+    void id;
+    for (const [who, post] of [["alice", (u: string, b: unknown) => call("POST", u, b)], ["bob", asBob]] as const) {
+      expect((await post("/api/files/list", { path: "/home/Notes/Tax" })).statusCode, who).toBe(503);
+      expect((await post("/api/files/list", { path: "/home/NOTES/tax" })).statusCode, who).toBe(503);
+      expect((await post("/api/files/uploads", { dest: "/home/Notes/Tax", name: "x.txt", size: 1 })).statusCode, who).toBe(503);
+      expect((await post("/api/files/folder", { parent: "/home/Notes/Tax", name: "New" })).statusCode, who).toBe(503);
+      expect((await post("/api/files/delete", { paths: ["/home/Notes/Tax/return 2024.pdf"] })).statusCode, who).toBe(503);
+      expect((await post("/api/files/delete", { paths: ["/home/Notes"] })).statusCode, who).toBe(503);
+      expect((await post("/api/files/rename", { path: "/home/Notes", name: "Renamed" })).statusCode, who).toBe(503);
+    }
+    const bobList = (await call("POST", "/api/files/list", { path: "/home/Notes" })).json() as { items: { name: string }[] };
+    expect(bobList.items.map((i) => i.name)).toContain("Tax");
+    const dl = await h.app.inject({ method: "GET", url: withRef(h, alice.cookie, "/api/files/download?path=/home/Notes/Tax/return%202024.pdf"), cookies: { "__Host-sfm_session": alice.cookie } });
+    expect(dl.statusCode).toBe(503);
+    v.jobs.delete("job-x");
+    expect((await call("POST", "/api/files/list", { path: "/home/Notes/Tax" })).statusCode).toBe(200);
+  });
 });

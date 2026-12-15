@@ -75,6 +75,8 @@ const extOf = (name: string) => (name.lastIndexOf(".") > 0 ? name.slice(name.las
 export class Vaults {
   private readonly loaded = new Map<string, Loaded>();
   private readonly jobs = new Map<string, JobStatus>();
+  /** Folder of each vault job, so the app can shut everyone out while it runs. */
+  private readonly jobRoots = new Map<string, string>();
   private readonly log: Logger;
 
   constructor(
@@ -470,6 +472,11 @@ export class Vaults {
     return vaultId ? (this.jobs.get(vaultId) ?? null) : null;
   }
 
+  /** Folders being encrypted or decrypted right now (any user). */
+  busyRoots(): string[] {
+    return [...this.jobs].filter(([, st]) => st.running).map(([id]) => this.jobRoots.get(id)!).filter(Boolean);
+  }
+
   /** Panic button: running jobs of these folders stop before their next file. */
   stop(vaultIds: (string | null)[]): void {
     for (const id of vaultIds) {
@@ -483,6 +490,7 @@ export class Vaults {
     if (prev?.running) throw new AppError("CONFLICT", "This folder is already being converted.");
     const st: JobStatus = { kind, running: true, done: 0, total: 0, bytesDone: 0, bytesTotal: 0 };
     this.jobs.set(lock.vaultId!, st);
+    this.jobRoots.set(lock.vaultId!, lock.path);
     void run(st)
       .catch((err: unknown) => {
         st.error = err instanceof AppError ? err.message : "Something went wrong. Press Resume to continue where it stopped.";

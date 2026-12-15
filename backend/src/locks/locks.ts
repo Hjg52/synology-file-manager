@@ -45,7 +45,7 @@ export interface Lock {
 export type LockState = "locked" | "unlocked";
 
 /** Compare paths the way DSM might resolve them: fail closed on case/Unicode variants. */
-const norm = (p: string) => p.normalize("NFC").toLowerCase();
+export const norm = (p: string) => p.normalize("NFC").toLowerCase();
 export const atOrUnder = (p: string, root: string) => {
   const a = norm(p);
   const r = norm(root);

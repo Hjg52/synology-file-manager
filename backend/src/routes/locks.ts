@@ -7,7 +7,7 @@ import { refFor } from "../security/refs.js";
 import { and, eq, inArray } from "drizzle-orm";
 import { recents } from "../db/schema.js";
 import { isVaultInternal } from "../vault/format.js";
-import { atOrUnder, lockedError, type Lock } from "../locks/locks.js";
+import { atOrUnder, lockedError, norm, type Lock } from "../locks/locks.js";
 import { requireSession } from "./guard.js";
 
 /**
@@ -37,7 +37,7 @@ export async function presentItems<T extends { path: string; name: string; isDir
 ) {
   const sess = req.appSession!;
   // Encrypted folders' own files (.sfm-vault, index, <id>.sfm) are never listed.
-  const visible = items.filter((i) => !isVaultInternal(i.name));
+  const visible = items.filter((i) => !isVaultInternal(i.name) && !inBusy(s, i.path));
   const { items: shown, dropped: d } = await s.locks.present(sess.username, sess.id, visible, opts);
   const dropped = d + (items.length - visible.length);
   return {
@@ -50,8 +50,28 @@ export async function presentItems<T extends { path: string; name: string; isDir
 export const vaultAt = (s: Services, req: FastifyRequest, path: string) =>
   s.vaults ? s.vaults.resolve(req.appSession!.username, req.appSession!.id, req.appSession!.dsm, path) : Promise.resolve(null);
 
-export const guardPath = (s: Services, req: FastifyRequest, path: string) => s.locks.guard(req.appSession!.username, req.appSession!.id, path);
-export const guardTree = (s: Services, req: FastifyRequest, path: string) => s.locks.guardTree(req.appSession!.username, req.appSession!.id, path);
+/**
+ * While a folder is being encrypted or decrypted nobody, on any account or
+ * device, may open or change anything in it through this app (TD-027).
+ */
+const busyError = () => new AppError("BUSY", "This folder is being encrypted or decrypted. It can't be opened or changed until that has finished.");
+const busyRoots = (s: Services) => s.vaults?.busyRoots() ?? [];
+/** Inside a busy folder (the folder itself can still be shown in its parent). */
+export const inBusy = (s: Services, path: string) => busyRoots(s).some((root) => atOrUnder(path, root) && norm(path) !== norm(root));
+
+export const guardPath = async (s: Services, req: FastifyRequest, path: string) => {
+  await s.locks.guard(req.appSession!.username, req.appSession!.id, path);
+  if (busyRoots(s).some((root) => atOrUnder(path, root))) throw busyError();
+};
+/** Refuses a path that is, is inside, or contains a busy folder. */
+export const guardBusyTree = (s: Services, path: string) => {
+  if (busyRoots(s).some((root) => atOrUnder(path, root) || atOrUnder(root, path))) throw busyError();
+};
+/** Also refuses a parent of a busy folder (zip, copy, move, delete of the whole tree). */
+export const guardTree = async (s: Services, req: FastifyRequest, path: string) => {
+  await s.locks.guardTree(req.appSession!.username, req.appSession!.id, path);
+  if (busyRoots(s).some((root) => atOrUnder(path, root) || atOrUnder(root, path))) throw busyError();
+};
 
 export const lockRoutes =
   (s: Services): FastifyPluginAsync =>
