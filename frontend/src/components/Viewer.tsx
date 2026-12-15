@@ -94,7 +94,7 @@ export function Viewer({ items, startPath, onClose }: { items: FileItem[]; start
       aria-modal="true"
       aria-label={`Viewing ${item.name}`}
       tabIndex={-1}
-      className="fixed inset-0 z-[60] flex flex-col bg-[#0a0d0f] text-white outline-none"
+      className="fixed inset-0 z-[60] flex flex-col bg-[#0a0d0f] pb-[env(safe-area-inset-bottom)] pl-[env(safe-area-inset-left)] pr-[env(safe-area-inset-right)] pt-[env(safe-area-inset-top)] text-white outline-none"
       onTouchStart={(e) => (touchX.current = e.touches[0]?.clientX ?? null)}
       onTouchEnd={(e) => {
         const start = touchX.current;

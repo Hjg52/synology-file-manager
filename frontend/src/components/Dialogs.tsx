@@ -26,13 +26,13 @@ export function Modal({ title, onClose, children, footer, wide }: { title: strin
     };
   }, [onClose]);
   return (
-    <div className="fixed inset-0 z-[60] flex items-end justify-center bg-black/40 p-0 sm:items-center sm:p-4" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
+    <div className="fixed inset-0 z-[60] flex items-end justify-center bg-black/40 p-0 pb-[env(safe-area-inset-bottom)] sm:items-center sm:p-4" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
       <div
         ref={ref}
         role="dialog"
         aria-modal="true"
         aria-labelledby={id}
-        className={`flex max-h-[90vh] w-full flex-col rounded-t-2xl border border-line bg-surface shadow-pop sm:rounded-2xl ${wide ? "sm:max-w-lg" : "sm:max-w-sm"}`}
+        className={`flex max-h-[90dvh] w-full flex-col rounded-t-2xl border border-line bg-surface shadow-pop sm:rounded-2xl ${wide ? "sm:max-w-lg" : "sm:max-w-sm"}`}
       >
         <div className="flex items-center justify-between px-5 pb-2 pt-4">
           <h2 id={id} className="text-[15px] font-semibold">
