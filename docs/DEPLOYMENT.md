@@ -51,6 +51,8 @@ Why prebuilt: building from source on a DS223 (2 GB RAM, slow disk) runs two `np
 
 Migrations run automatically at start. Sessions survive restarts.
 
+**After changing DSM's firewall:** clicking Save in Control Panel > Security > Firewall rewrites the NAS's iptables rules and can remove Docker's, which leaves containers unreachable (Bad Gateway, DSM timeouts) or Container Manager stopped. Run `sudo synopkg restart ContainerManager`, then `sudo docker ps -a` and start anything that should be running. The firewall rule the app needs: allow the app subnet (default `10.223.0.0/255.255.255.0`) to ports 5000/5001; if cloudflared runs in its own bridge container, also allow its subnet (e.g. `172.16.0.0/12`) to port 8090.
+
 ## 6. Backup and restore
 Only `app.db` in the `app-data` volume holds state (sessions + audit log). Over SSH: `docker run --rm -v <project>_app-data:/data -v $PWD:/backup alpine cp /data/app.db /backup/` while the project is stopped. Losing it only signs everyone out.
 
