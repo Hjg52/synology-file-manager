@@ -1,6 +1,6 @@
 # Project status
 
-_Last updated: 2026-12-15 (v0.6.1)_
+_Last updated: 2026-12-15 (v0.6.2)_
 
 ## Where we are
 Live on the DS223 behind Cloudflare Tunnel + Access since 2026-12-14 (sign-in, browsing, downloads, media). v0.2.0 adds the file-manager features below; they pass automated tests against the fake DSM and a browser walkthrough, but **have not yet been exercised on the real NAS**.

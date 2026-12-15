@@ -184,6 +184,7 @@ describe("passkeys", () => {
     const r = await enrol(auth, s, "alice-pw");
     expect(r.statusCode).toBe(400);
     expect(r.json().error.message).toMatch(/PRF/);
+    expect(r.json().error.message).toMatch(/Details: provider not reported/);
     expect(h.db.$client.prepare("SELECT count(*) n FROM passkeys").get()).toEqual({ n: 0 });
   });
 

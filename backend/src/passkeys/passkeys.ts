@@ -49,6 +49,8 @@ interface Enrolment {
   expires: number;
   /** Set after create(): the new credential, waiting for its PRF output. */
   cred?: WebAuthnCredential;
+  /** Which passkey provider saved it (AAGUID), for the error message only. */
+  aaguid?: string;
 }
 
 export interface PasskeyInfo {
@@ -170,6 +172,7 @@ export class Passkeys {
     }).catch(() => ({ verified: false as const }));
     if (!v.verified) throw new AppError("INVALID_REQUEST", "The passkey couldn't be verified. Try again.");
     e.cred = v.registrationInfo.credential;
+    e.aaguid = v.registrationInfo.aaguid;
     if (prf) {
       await this.save(sessionKey, e, prf);
       return { done: true };
@@ -185,7 +188,7 @@ export class Passkeys {
   }
 
   /** Step 3 (only when step 2 had no PRF output). */
-  async finishPrf(sessionKey: string, response: AuthenticationResponseJSON, prf: string | undefined): Promise<void> {
+  async finishPrf(sessionKey: string, response: AuthenticationResponseJSON, prf: string | undefined, diag?: string): Promise<void> {
     const e = this.enrolment(sessionKey);
     if (!e.cred || response.id !== e.cred.id) throw new AppError("INVALID_REQUEST", "Use the passkey you just created.");
     const v = await verifyAuthenticationResponse({
@@ -201,7 +204,7 @@ export class Passkeys {
       this.enrolments.delete(sessionKey);
       throw new AppError(
         "INVALID_REQUEST",
-        "This passkey can't be used here: it doesn't support the PRF feature this app needs to keep your NAS password encrypted. Use an iPhone/iPad/Mac passkey (iOS/macOS 18 or later), Google Password Manager, or a recent security key. Remove the passkey you just made from your password manager.",
+        `This passkey can't be used here: it doesn't support the PRF feature this app needs to keep your NAS password encrypted. Use an iPhone/iPad/Mac passkey (iOS/macOS 18 or later), Google Password Manager, or a recent security key. Remove the passkey you just made from your password manager. (Details: ${providerName(e.aaguid)}${diag ? `, ${diag}` : ""})`,
       );
     }
     await this.save(sessionKey, e, prf);
@@ -310,6 +313,22 @@ export class Passkeys {
     for (const [k, e] of this.enrolments) if (e.expires <= t) this.enrolments.delete(k);
   }
 }
+
+/** Well-known passkey providers (public AAGUIDs), to make the PRF error actionable. */
+const PROVIDERS: Record<string, string> = {
+  "fbfc3007-154e-4ecc-8c0b-6e020557d7bd": "Apple Passwords (iCloud Keychain)",
+  "dd4ec289-e01d-41c9-bb89-70fa845d4bf2": "Apple Passwords (iCloud Keychain, managed)",
+  "00000000-0000-0000-0000-000000000000": "provider not reported",
+  "bada5566-a7aa-401f-bd96-45619a55120d": "1Password",
+  "d548826e-79b4-db40-a3d8-11116f7e8349": "Bitwarden",
+  "531126d6-e717-415c-9320-3d9aa6981239": "Dashlane",
+  "50726f74-6f6e-5061-7373-50726f746f6e": "Proton Pass",
+  "ea9b8d66-4d01-1d21-3ce4-b6b48cb575d4": "Google Password Manager",
+  "08987058-cadc-4b81-b6e1-30de50dcbe96": "Windows Hello",
+  "9ddd1817-af5a-4672-a2b9-3e3dd95000a9": "Windows Hello",
+  "6028b017-b1d4-4c02-b4b3-afcdafc96bb2": "Windows Hello",
+};
+const providerName = (aaguid: string | undefined) => (aaguid ? (PROVIDERS[aaguid] ?? `provider ${aaguid}`) : "provider unknown");
 
 const hash = (token: string) => createHash("sha256").update(token, "utf8").digest("hex");
 

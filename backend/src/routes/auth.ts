@@ -25,6 +25,8 @@ const PasskeyAssertion = z.object({
   response: z.object({ id: z.string().min(1).max(1024), rawId: z.string().max(1024), type: z.literal("public-key"), response: z.record(z.string(), z.unknown()) }).passthrough(),
   /** PRF output (base64url), from the authenticator via the browser. */
   prf: z.string().regex(/^[A-Za-z0-9_-]{43,88}$/).optional(),
+  /** What the browser reported about PRF (no secrets), shown if set-up fails. */
+  diag: z.string().regex(/^[\w ,:=.()/-]{0,200}$/).optional(),
 });
 
 const PasskeyStart = z.object({
@@ -219,7 +221,7 @@ export const authRoutes =
       const body = PasskeyAssertion.parse(req.body);
       const key = SessionCryptoHash(session.id);
       try {
-        await pk.finishPrf(key, body.response as never, body.prf);
+        await pk.finishPrf(key, body.response as never, body.prf, body.diag);
       } catch (err) {
         pk.cancelEnrolment(key);
         throw err;

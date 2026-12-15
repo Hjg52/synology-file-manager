@@ -62,7 +62,16 @@ export async function addPasskey(body: { password: string; otp?: string; name: s
     if (fin.done) return;
     // This browser didn't give the PRF output when creating: one more prompt.
     const got = await startAuthentication({ optionsJSON: withPrf(fin.options as PublicKeyCredentialRequestOptionsJSON, fin.prfSalt!) });
-    await endpoints.passkeyPrf(split(got));
+    const cExt = created.clientExtensionResults as { prf?: { enabled?: boolean } };
+    const gExt = got.clientExtensionResults as { prf?: { results?: unknown } };
+    const standalone = window.matchMedia?.("(display-mode: standalone)").matches || (navigator as { standalone?: boolean }).standalone === true;
+    const diag = [
+      `create prf=${cExt.prf ? (cExt.prf.enabled === undefined ? "present" : `enabled:${cExt.prf.enabled}`) : "none"}`,
+      `verify prf=${gExt.prf ? (gExt.prf.results ? "results" : "no results") : "none"}`,
+      `via=${created.authenticatorAttachment ?? "unknown"}`,
+      `app=${standalone ? "home screen" : "browser"}`,
+    ].join(", ");
+    await endpoints.passkeyPrf({ ...split(got), diag });
   } catch (e) {
     throw friendly(e);
   }
