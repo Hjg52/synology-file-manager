@@ -6,7 +6,8 @@ import { DsmPath, FileName } from "../security/paths.js";
 import { refFor } from "../security/refs.js";
 import { and, eq, inArray } from "drizzle-orm";
 import { recents } from "../db/schema.js";
-import { atOrUnder } from "../locks/locks.js";
+import { isVaultInternal } from "../vault/format.js";
+import { atOrUnder, lockedError, type Lock } from "../locks/locks.js";
 import { requireSession } from "./guard.js";
 
 /**
@@ -35,12 +36,19 @@ export async function presentItems<T extends { path: string; name: string; isDir
   opts: { dropRoots?: boolean } = {},
 ) {
   const sess = req.appSession!;
-  const { items: shown, dropped } = await s.locks.present(sess.username, sess.id, items, opts);
+  // Encrypted folders' own files (.sfm-vault, index, <id>.sfm) are never listed.
+  const visible = items.filter((i) => !isVaultInternal(i.name));
+  const { items: shown, dropped: d } = await s.locks.present(sess.username, sess.id, visible, opts);
+  const dropped = d + (items.length - visible.length);
   return {
     dropped,
     items: shown.map((i) => ("lock" in i && i.lock && (i.lock as { state: string }).state === "locked" ? i : { ...i, ref: refFor(s, req, i.path) })),
   };
 }
+
+/** The unlocked encrypted folder that `path` is in, if any (see Vaults.resolve). */
+export const vaultAt = (s: Services, req: FastifyRequest, path: string) =>
+  s.vaults ? s.vaults.resolve(req.appSession!.username, req.appSession!.id, req.appSession!.dsm, path) : Promise.resolve(null);
 
 export const guardPath = (s: Services, req: FastifyRequest, path: string) => s.locks.guard(req.appSession!.username, req.appSession!.id, path);
 export const guardTree = (s: Services, req: FastifyRequest, path: string) => s.locks.guardTree(req.appSession!.username, req.appSession!.id, path);
@@ -54,6 +62,17 @@ export const lockRoutes =
       return payload;
     });
     const user = (req: FastifyRequest) => req.appSession!.username;
+    const vaultKey = async (req: FastifyRequest, lock: Lock, password: string) => {
+      const fk = await s.vaults!.folderKey(req.appSession!.dsm, lock, password);
+      if (!fk) throw new AppError("INTERNAL", "The password opens the lock but not the encryption key file. Use the recovery script with the password the folder was encrypted with.");
+      return fk;
+    };
+    const vaultView = async (req: FastifyRequest, lock: Lock) => {
+      const fk = s.locks.keyFor(req.appSession!.id, lock.id);
+      let state: string | null = null;
+      if (lock.vaultId && fk) state = (await s.vaults!.loadIndex(req.appSession!.dsm, lock, fk).catch(() => null))?.state ?? null;
+      return { encrypted: Boolean(lock.vaultId), state, job: s.vaults?.job(lock.vaultId) ?? null };
+    };
     const audit = (req: FastifyRequest, event: string, outcome: "success" | "failure" = "success") =>
       // Never the path or the disguise: the audit log must not undo the disguise.
       s.audit.record({ event: "file_op", outcome, username: user(req), ip: req.ip, detail: `folder lock: ${event}` });
@@ -84,7 +103,9 @@ export const lockRoutes =
         const lock = await s.locks.checkPassword(user(req), id, b.password);
         // An outer lock still applies: unlock that one first.
         await guardPath(s, req, lock.path.slice(0, lock.path.lastIndexOf("/")) || "/");
-        s.locks.unlock(req.appSession!.id, id);
+        // Encrypted folder: unwrap its key with the same password, kept in memory until locked.
+        const fk = lock.vaultId ? await vaultKey(req, lock, b.password) : null;
+        s.locks.unlock(req.appSession!.id, id, fk, user(req));
         audit(req, "unlocked");
         return { path: lock.path, ref: refFor(s, req, lock.path), shareRoot: isShareRoot(lock.path) };
       } catch (e) {
@@ -109,6 +130,15 @@ export const lockRoutes =
       const { id } = IdParam.parse(req.params);
       const b = UpdateBody.parse(req.body);
       const lock = await s.locks.checkPassword(user(req), id, b.password);
+      if (lock.vaultId && b.newPassword) {
+        // Re-wrap the folder key on the NAS first, so the key file and the lock never disagree.
+        const fk = await vaultKey(req, lock, b.password);
+        try {
+          await s.vaults!.rewrap(req.appSession!.dsm, lock, fk, b.newPassword);
+        } finally {
+          fk.fill(0);
+        }
+      }
       if (b.disguise && b.disguise.toLowerCase() === lock.path.slice(lock.path.lastIndexOf("/") + 1).toLowerCase()) {
         throw new AppError("INVALID_REQUEST", "Pick a different name to show while locked, or leave it empty.");
       }
@@ -117,10 +147,92 @@ export const lockRoutes =
       return { ok: true };
     });
 
+    // --- Encryption (TD-022). Each step re-checks the password. ---------------
+
+    /** Encryption state and any running step, for the lock settings dialog. */
+    app.get("/:id/status", async (req) => {
+      const { id } = IdParam.parse(req.params);
+      const lock = (await s.locks.forUser(user(req))).find((l) => l.id === id);
+      if (!lock) throw new AppError("NOT_FOUND", "That lock doesn't exist any more.");
+      return vaultView(req, lock);
+    });
+
+    /** Step 1, or resume: encrypted copies of every file; originals untouched. */
+    app.post("/:id/encrypt", async (req) => {
+      const { id } = IdParam.parse(req.params);
+      const b = PasswordBody.parse(req.body);
+      let lock = await s.locks.checkPassword(user(req), id, b.password);
+      if (!s.locks.keyFor(req.appSession!.id, id) && !s.locks.isUnlocked(req.appSession!.id, id)) throw lockedError();
+      let fk: Buffer;
+      if (!lock.vaultId) {
+        const v = await s.vaults!.create(req.appSession!.dsm, lock.path, b.password);
+        await s.locks.update(user(req), id, { vaultId: v.vaultId });
+        lock = { ...lock, vaultId: v.vaultId };
+        fk = v.fk;
+      } else {
+        fk = await vaultKey(req, lock, b.password);
+      }
+      s.locks.unlock(req.appSession!.id, id, Buffer.from(fk), user(req));
+      const job = s.vaults!.encrypt(req.appSession!.dsm, lock, fk);
+      fk.fill(0);
+      audit(req, "encryption started");
+      return { job };
+    });
+
+    /** Step 2: verify every copy, then delete the originals. */
+    app.post("/:id/finish", async (req) => {
+      const { id } = IdParam.parse(req.params);
+      const b = PasswordBody.parse(req.body);
+      const lock = await s.locks.checkPassword(user(req), id, b.password);
+      if (!lock.vaultId) throw new AppError("CONFLICT", "Encrypt the folder first.");
+      const fk = await vaultKey(req, lock, b.password);
+      const job = s.vaults!.finish(req.appSession!.dsm, lock, fk);
+      fk.fill(0);
+      audit(req, "encryption finishing (originals deleted after verification)");
+      return { job };
+    });
+
+    /** Undo before step 2: delete the encrypted copies, keep the originals. */
+    app.post("/:id/discard", async (req) => {
+      const { id } = IdParam.parse(req.params);
+      const b = PasswordBody.parse(req.body);
+      const lock = await s.locks.checkPassword(user(req), id, b.password);
+      if (!lock.vaultId) return { ok: true };
+      const fk = await vaultKey(req, lock, b.password);
+      try {
+        await s.vaults!.discard(req.appSession!.dsm, lock, fk);
+      } finally {
+        fk.fill(0);
+      }
+      await s.locks.update(user(req), id, { vaultId: null });
+      s.locks.unlock(req.appSession!.id, id, null, user(req));
+      audit(req, "encryption cancelled");
+      return { ok: true };
+    });
+
+    /** Back to a normal folder: write decrypted files, then remove the encrypted ones. */
+    app.post("/:id/decrypt", async (req) => {
+      const { id } = IdParam.parse(req.params);
+      const b = PasswordBody.parse(req.body);
+      const lock = await s.locks.checkPassword(user(req), id, b.password);
+      if (!lock.vaultId) throw new AppError("CONFLICT", "This folder isn't encrypted.");
+      const fk = await vaultKey(req, lock, b.password);
+      const username = user(req);
+      const sid = req.appSession!.id;
+      const job = s.vaults!.decrypt(req.appSession!.dsm, lock, fk, async () => {
+        await s.locks.update(username, id, { vaultId: null });
+        s.locks.lock(sid, id);
+      });
+      fk.fill(0);
+      audit(req, "decryption started");
+      return { job };
+    });
+
     app.post("/:id/remove", async (req) => {
       const { id } = IdParam.parse(req.params);
       const b = PasswordBody.parse(req.body);
-      await s.locks.checkPassword(user(req), id, b.password);
+      const lock = await s.locks.checkPassword(user(req), id, b.password);
+      if (lock.vaultId) throw new AppError("CONFLICT", "This folder is encrypted. Decrypt it (or cancel the encryption) before removing the lock.");
       await s.locks.remove(user(req), id);
       audit(req, "removed");
       return { ok: true };

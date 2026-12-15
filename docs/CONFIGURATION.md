@@ -42,3 +42,19 @@ sudo docker exec synology-file-manager node -e "new (require('node:sqlite').Data
 ```
 
 The same command resets a lock whose password has been forgotten (it removes all of that account's locks). There is no other recovery: the password is not stored.
+
+## Encrypted folders
+
+An unlocked folder's menu has **Encryption…** (v0.4.0). Step 1 makes encrypted copies; step 2 checks every copy and only then deletes the originals. The key and the encrypted index live in the folder on the NAS (`.sfm-vault`, `.sfm-index-a/-b`), not in `/data`, so the app's database and key file are not needed to recover it.
+
+**There is no password reset.** The lock reset command above does not help an encrypted folder (decrypt it first if you want to remove its lock). Keep the password somewhere safe.
+
+After step 2, empty DSM's Recycle Bin for that shared folder (Control Panel > Shared Folder > Action > Empty all Recycle Bins), and remember older snapshots or backups still hold the unencrypted files.
+
+To decrypt without the app (password asked for, nothing in the encrypted folder is changed, the output folder must not exist yet):
+
+```sh
+sudo docker run --rm -it -v /volume1:/volume1 node:24-alpine \
+  node /volume1/docker/synology-file-manager/scripts/decrypt-vault.mjs \
+  "/volume1/<share>/<encrypted folder>" "/volume1/<share>/<encrypted folder> (decrypted)"
+```

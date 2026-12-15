@@ -127,6 +127,8 @@ export interface Listing {
   offset: number;
   /** This folder is inside an unlocked locked folder. */
   inLock?: boolean;
+  /** This folder is inside an encrypted folder. */
+  encrypted?: boolean;
 }
 export const isLocked = (i: Pick<FileItem, "lock">) => i.lock?.state === "locked";
 export type SortBy = "name" | "size" | "mtime" | "type";
@@ -178,11 +180,34 @@ export const endpoints = {
   lockAll: () => api<{ locked: true }>("/api/files/locks/lock-all", { method: "POST", body: {} }),
   lockUpdate: (id: string, body: { password: string; newPassword?: string; disguise: string | null }) =>
     api<{ ok: true }>(`/api/files/locks/${encodeURIComponent(id)}/update`, { method: "POST", body }),
+  lockStatus: (id: string) => api<LockStatus>(`/api/files/locks/${encodeURIComponent(id)}/status`),
+  /** Step 1 (or resume): encrypted copies; originals untouched. */
+  lockEncrypt: (id: string, password: string) => api<{ job: VaultJob }>(`/api/files/locks/${encodeURIComponent(id)}/encrypt`, { method: "POST", body: { password } }),
+  /** Step 2: verify every copy, then delete the originals. */
+  lockFinish: (id: string, password: string) => api<{ job: VaultJob }>(`/api/files/locks/${encodeURIComponent(id)}/finish`, { method: "POST", body: { password } }),
+  lockDiscard: (id: string, password: string) => api<{ ok: true }>(`/api/files/locks/${encodeURIComponent(id)}/discard`, { method: "POST", body: { password } }),
+  lockDecrypt: (id: string, password: string) => api<{ job: VaultJob }>(`/api/files/locks/${encodeURIComponent(id)}/decrypt`, { method: "POST", body: { password } }),
   lockRemove: (id: string, password: string) => api<{ ok: true }>(`/api/files/locks/${encodeURIComponent(id)}/remove`, { method: "POST", body: { password } }),
   /** `v` (file mtime) busts the browser cache when a file changes. */
   thumbUrl: (ref: string, size: "small" | "medium" | "large", v?: number) =>
     `/api/files/thumb?${new URLSearchParams({ r: ref, size, ...(v ? { v: String(v) } : {}) })}`,
 };
+
+export interface VaultJob {
+  kind: "encrypt" | "finish" | "decrypt";
+  running: boolean;
+  done: number;
+  total: number;
+  bytesDone: number;
+  bytesTotal: number;
+  error?: string;
+}
+export interface LockStatus {
+  encrypted: boolean;
+  /** encrypting: step 1 under way or stopped; copies: step 1 done, originals still there; encrypted: done. */
+  state: "encrypting" | "copies" | "encrypted" | "decrypting" | null;
+  job: VaultJob | null;
+}
 
 export interface TaskStatus {
   kind: "copy" | "move" | "delete";

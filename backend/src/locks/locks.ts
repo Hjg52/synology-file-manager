@@ -38,6 +38,8 @@ export interface Lock {
   /** Name shown while locked; null shows the real name with a padlock. */
   disguise: string | null;
   pwHash: string;
+  /** Set when the folder is an encrypted vault. */
+  vaultId: string | null;
 }
 
 export type LockState = "locked" | "unlocked";
@@ -69,8 +71,12 @@ export function loadLockKey(file: string): Buffer {
 }
 
 export class FolderLocks {
-  /** sessionId -> lock ids unlocked in that session. Memory only, by design. */
-  private readonly unlocked = new Map<string, Set<string>>();
+  /**
+   * sessionId -> lock id -> folder key (encrypted folders) or null. Memory
+   * only, by design; keys are zeroed when locked again.
+   */
+  private readonly unlocked = new Map<string, Map<string, Buffer | null>>();
+  private readonly owners = new Map<string, string>();
   private readonly cache = new Map<string, Lock[]>();
   readonly throttle: LoginThrottle;
 
@@ -120,6 +126,7 @@ export class FolderLocks {
         path: this.open(r.pathEnc, `path:${user}:${r.id}`),
         disguise: r.disguiseEnc ? this.open(r.disguiseEnc, `disguise:${user}:${r.id}`) : null,
         pwHash: r.pwHash,
+        vaultId: r.vaultId ?? null,
       }));
     } catch {
       throw new AppError(
@@ -180,15 +187,16 @@ export class FolderLocks {
       createdAt: Date.now(),
     });
     this.cache.delete(user);
-    return { id, path, disguise, pwHash };
+    return { id, path, disguise, pwHash, vaultId: null };
   }
 
-  async update(username: string, id: string, changes: { disguise?: string | null; password?: string; path?: string }): Promise<void> {
+  async update(username: string, id: string, changes: { disguise?: string | null; password?: string; path?: string; vaultId?: string | null }): Promise<void> {
     const user = username.toLowerCase();
     const set: Partial<typeof folderLocks.$inferInsert> = {};
     if (changes.disguise !== undefined) set.disguiseEnc = changes.disguise ? this.seal(changes.disguise, `disguise:${user}:${id}`) : null;
     if (changes.password !== undefined) set.pwHash = await FolderLocks.hash(changes.password);
     if (changes.path !== undefined) set.pathEnc = this.seal(changes.path, `path:${user}:${id}`);
+    if (changes.vaultId !== undefined) set.vaultId = changes.vaultId;
     if (!Object.keys(set).length) return;
     await this.db.update(folderLocks).set(set).where(and(eq(folderLocks.username, user), eq(folderLocks.id, id)));
     this.cache.delete(user);
@@ -198,7 +206,10 @@ export class FolderLocks {
     const user = username.toLowerCase();
     await this.db.delete(folderLocks).where(and(eq(folderLocks.username, user), eq(folderLocks.id, id)));
     this.cache.delete(user);
-    for (const set of this.unlocked.values()) set.delete(id);
+    for (const m of this.unlocked.values()) {
+      m.get(id)?.fill(0);
+      m.delete(id);
+    }
   }
 
   /** After a rename: locks at or below `from` follow the folder to `to`. */
@@ -217,23 +228,40 @@ export class FolderLocks {
 
   // --- Per-session unlock state (memory only) ----------------------------------
 
-  unlock(sessionId: string, id: string): void {
+  unlock(sessionId: string, id: string, key: Buffer | null = null, username?: string): void {
+    if (username) this.owners.set(sessionId, username.toLowerCase());
     // Bounded: forget the oldest session's unlocks if this ever grows large.
     if (this.unlocked.size >= 10_000 && !this.unlocked.has(sessionId)) {
       const oldest = this.unlocked.keys().next().value;
-      if (oldest !== undefined) this.unlocked.delete(oldest);
+      if (oldest !== undefined) this.lockAll(oldest);
     }
-    let s = this.unlocked.get(sessionId);
-    if (!s) this.unlocked.set(sessionId, (s = new Set()));
-    s.add(id);
+    let m = this.unlocked.get(sessionId);
+    if (!m) this.unlocked.set(sessionId, (m = new Map()));
+    m.get(id)?.fill(0);
+    m.set(id, key);
   }
 
   lock(sessionId: string, id: string): void {
-    this.unlocked.get(sessionId)?.delete(id);
+    const m = this.unlocked.get(sessionId);
+    m?.get(id)?.fill(0);
+    m?.delete(id);
   }
 
   lockAll(sessionId: string): void {
+    for (const k of this.unlocked.get(sessionId)?.values() ?? []) k?.fill(0);
     this.unlocked.delete(sessionId);
+    this.owners.delete(sessionId);
+  }
+
+  /** Locks everything in every session of this account (panic button). */
+  lockUser(username: string): void {
+    const u = username.toLowerCase();
+    for (const [sid, owner] of [...this.owners]) if (owner === u) this.lockAll(sid);
+  }
+
+  /** The folder key of an unlocked encrypted folder in this session. */
+  keyFor(sessionId: string, id: string): Buffer | null {
+    return this.unlocked.get(sessionId)?.get(id) ?? null;
   }
 
   isUnlocked(sessionId: string, id: string): boolean {

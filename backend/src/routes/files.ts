@@ -7,7 +7,8 @@ import { byteSlice } from "../security/byteSlice.js";
 import { AppError } from "../errors.js";
 import { requireSession } from "./guard.js";
 import { pathFromRef, RefQuery } from "../security/refs.js";
-import { guardPath, presentItems } from "./locks.js";
+import { guardPath, presentItems, vaultAt } from "./locks.js";
+import type { Readable } from "node:stream";
 
 const Paging = {
   offset: z.coerce.number().int().min(0).max(1_000_000).default(0),
@@ -50,6 +51,13 @@ export const fileRoutes =
     app.post("/list", async (req) => {
       const q = ListBody.parse(req.body);
       await guardPath(s, req, q.path);
+      const v = await vaultAt(s, req, q.path);
+      if (v) {
+        // Encrypted folder: the listing comes from its decrypted index.
+        const all = s.vaults!.list(v.lock, v.idx, v.rel, { by: q.sortBy, dir: q.sortDir });
+        const p = await presentItems(s, req, all.slice(q.offset, q.offset + q.limit));
+        return { items: p.items, total: all.length, offset: q.offset, inLock: true, encrypted: true };
+      }
       const l = await s.files!.list(req.appSession!.dsm, { folderPath: q.path, offset: q.offset, limit: q.limit, sortBy: q.sortBy, sortDir: q.sortDir });
       const p = await presentItems(s, req, l.items);
       // `inLock`: this folder is inside an unlocked lock, so the browser keeps
@@ -61,6 +69,18 @@ export const fileRoutes =
     app.get("/download", async (req, reply) => {
       const q = { path: pathFromRef(s, req, RefQuery.parse(req.query).r) };
       await guardPath(s, req, q.path);
+      const v = await vaultAt(s, req, q.path);
+      if (v) {
+        const e = s.vaults!.find(v.idx, v.rel);
+        if (!e || e.dir) throw new AppError("NOT_FOUND", "That file doesn't exist.");
+        const body = await s.vaults!.open(req.appSession!.dsm, v.lock, v.fk, e);
+        reply.raw.on("close", () => body.destroy());
+        reply.header("content-type", "application/octet-stream");
+        reply.header("content-length", e.size ?? 0);
+        reply.header("content-disposition", contentDisposition(baseName(q.path)));
+        reply.header("x-content-type-options", "nosniff");
+        return reply.send(body);
+      }
       const range = typeof req.headers.range === "string" && /^bytes=\d*-\d*$/.test(req.headers.range) ? req.headers.range : undefined;
       const res = await s.files!.download(req.appSession!.dsm, q.path, range);
       reply.status(res.statusCode === 206 ? 206 : 200);
@@ -88,6 +108,34 @@ export const fileRoutes =
       const type = inlineType(q.path);
       if (!type) throw new AppError("INVALID_REQUEST", "This file type can't be previewed. Download it instead.");
       const range = parseRange(typeof req.headers.range === "string" ? req.headers.range : undefined);
+      const v = await vaultAt(s, req, q.path);
+      if (v) {
+        const e = s.vaults!.find(v.idx, v.rel);
+        if (!e || e.dir) throw new AppError("NOT_FOUND", "That file doesn't exist.");
+        const size = e.size ?? 0;
+        reply.header("content-type", type);
+        reply.header("content-disposition", contentDisposition(baseName(q.path), "inline"));
+        reply.header("x-content-type-options", "nosniff");
+        reply.header("content-security-policy", "sandbox; default-src 'none'");
+        reply.header("cache-control", "no-store");
+        reply.header("accept-ranges", "bytes");
+        if (range && size > 0) {
+          if (range.start >= size) {
+            reply.header("content-range", `bytes */${size}`);
+            return reply.status(416).send();
+          }
+          const end = Math.min(range.end ?? size - 1, size - 1);
+          const body: Readable = await s.vaults!.open(req.appSession!.dsm, v.lock, v.fk, e, { start: range.start, end });
+          reply.raw.on("close", () => body.destroy());
+          reply.header("content-range", `bytes ${range.start}-${end}/${size}`);
+          reply.header("content-length", end - range.start + 1);
+          return reply.status(206).send(body);
+        }
+        const body = await s.vaults!.open(req.appSession!.dsm, v.lock, v.fk, e);
+        reply.raw.on("close", () => body.destroy());
+        reply.header("content-length", size);
+        return reply.status(200).send(body);
+      }
       const res = await s.files!.download(req.appSession!.dsm, q.path, range ? `bytes=${range.start}-${range.end ?? ""}` : undefined);
       reply.raw.on("close", () => res.body.destroy());
 
@@ -133,6 +181,21 @@ export const fileRoutes =
       const tq = ThumbQuery.parse(req.query);
       const q = { path: pathFromRef(s, req, tq.r), size: tq.size };
       await guardPath(s, req, q.path);
+      const v = await vaultAt(s, req, q.path);
+      if (v) {
+        // DSM can't thumbnail encrypted files. Small pictures are sent whole
+        // (decrypted, never cached); anything else falls back to its icon.
+        const e = s.vaults!.find(v.idx, v.rel);
+        const type = inlineType(q.path);
+        if (!e || e.dir || !type?.startsWith("image/") || /heic|heif/.test(type) || (e.size ?? 0) > 8 * 1024 * 1024) throw new AppError("NOT_FOUND", "No thumbnail.");
+        const body = await thumbGate.run(() => s.vaults!.open(req.appSession!.dsm, v.lock, v.fk, e));
+        reply.raw.on("close", () => body.destroy());
+        reply.header("content-type", type);
+        reply.header("x-content-type-options", "nosniff");
+        reply.header("content-security-policy", "sandbox; default-src 'none'");
+        reply.header("cache-control", "no-store");
+        return reply.send(body);
+      }
       if (!canThumb(q.path)) throw new AppError("INVALID_REQUEST", "No thumbnail for this file type.");
       const res = await thumbGate.run(() => s.files!.thumb(req.appSession!.dsm, q.path, q.size));
       reply.raw.on("close", () => res.body.destroy());

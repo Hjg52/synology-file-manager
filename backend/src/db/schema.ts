@@ -86,6 +86,8 @@ export const folderLocks = sqliteTable(
     disguiseEnc: text("disguise_enc"),
     pwHash: text("pw_hash").notNull(),
     createdAt: integer("created_at").notNull(),
+    /** Set once the folder's files are encrypted on the NAS (TD-022). */
+    vaultId: text("vault_id"),
   },
   (t) => [index("folder_locks_user_idx").on(t.username)],
 );
