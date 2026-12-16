@@ -8,6 +8,9 @@ import { baseName, contentDisposition, DsmPath, FileName } from "../security/pat
 import { CHUNK_MAX_BYTES } from "../ops/uploads.js";
 import { requireSession } from "./guard.js";
 import { pathFromRef, refFor, RefsQuery } from "../security/refs.js";
+import { recycleCopyOf } from "../locks/locks.js";
+import type { FileStation } from "../synology/filestation.js";
+import type { DsmSession } from "../synology/client.js";
 import { guardBusyTree, guardPath, guardTree, presentItems, vaultAt } from "./locks.js";
 
 /**
@@ -154,8 +157,9 @@ export const opsRoutes =
         const st = t.kind === "delete" ? await files().deleteStatus(dsmOf(req), t.dsmTaskId) : await files().copyMoveStatus(dsmOf(req), t.dsmTaskId);
         if (st.finished) {
           s.tasks.remove(t.id);
-          // Locks on deleted folders go too, so a new folder with the same name isn't locked.
-          if (t.kind === "delete" && t.paths) await s.locks.forgetUnder(t.username, t.paths);
+          // Locks on deleted folders go too, so a new folder with the same name
+          // isn't locked, unless the folder is now in the Recycle Bin (TD-034).
+          if (t.kind === "delete" && t.paths) await s.locks.forgetUnder(t.username, t.paths, (p) => existsIn(files(), dsmOf(req), recycleCopyOf(p)));
         }
         // `current` is a path the user's own task is touching; safe to show them.
         return { kind: t.kind, finished: st.finished, progress: st.finished ? 1 : st.progress, current: st.current };
@@ -345,3 +349,19 @@ export const opsRoutes =
       return { ok: true };
     });
   };
+
+/** True if `path` exists and this DSM session can see it. */
+async function existsIn(fs: FileStation, dsm: DsmSession, path: string): Promise<boolean> {
+  const at = path.lastIndexOf("/");
+  const parent = path.slice(0, at);
+  const name = path.slice(at + 1);
+  try {
+    for (let offset = 0; ; offset += 1000) {
+      const l = await fs.list(dsm, { folderPath: parent, offset, limit: 1000, sortBy: "name", sortDir: "asc" });
+      if (l.items.some((i) => i.name.normalize("NFC") === name.normalize("NFC"))) return true;
+      if (offset + l.items.length >= l.total || !l.items.length) return false;
+    }
+  } catch {
+    return false;
+  }
+}

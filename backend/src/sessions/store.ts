@@ -51,7 +51,8 @@ export class SessionStore {
       createdAt: t,
       lastSeenAt: t,
       expiresAt: t + this.policy.absoluteMs,
-      userAgent: input.userAgent?.slice(0, 300) ?? null,
+      // Only a coarse device label, and encrypted like the DSM session (TD-034).
+      userAgent: input.userAgent ? this.crypto.encrypt(input.userAgent.slice(0, 120)) : null,
       ip: input.ip ?? null,
     };
     await this.db.insert(sessions).values(row);
@@ -109,6 +110,26 @@ export class SessionStore {
       const plain = this.crypto.decrypt(r.dsmSessionEnc);
       return plain ? (JSON.parse(plain) as DsmSession) : null;
     });
+  }
+
+  /** This account's live sessions, for the "Signed-in devices" list (TD-034). */
+  async listFor(username: string, currentId: string): Promise<{ ref: string; device: string | null; createdAt: number; lastSeenAt: number; current: boolean }[]> {
+    const t = this.now();
+    const rows = await this.db.select().from(sessions).where(sql`lower(${sessions.username}) = ${username.toLowerCase()}`);
+    const cur = SessionCrypto.hashId(currentId);
+    return rows
+      .filter((r) => r.expiresAt > t && t - r.lastSeenAt < this.policy.idleMs)
+      .map((r) => ({ ref: r.idHash, device: r.userAgent ? this.crypto.decrypt(r.userAgent) : null, createdAt: r.createdAt, lastSeenAt: r.lastSeenAt, current: r.idHash === cur }))
+      .sort((a, b) => b.lastSeenAt - a.lastSeenAt);
+  }
+
+  /** Ends one of this account's sessions by its stored hash; returns its DSM session to log out. */
+  async destroyByRef(username: string, ref: string): Promise<{ found: boolean; dsm: DsmSession | null }> {
+    const [row] = await this.db.select().from(sessions).where(eq(sessions.idHash, ref));
+    if (!row || row.username.toLowerCase() !== username.toLowerCase()) return { found: false, dsm: null };
+    await this.db.delete(sessions).where(eq(sessions.idHash, ref));
+    const plain = this.crypto.decrypt(row.dsmSessionEnc);
+    return { found: true, dsm: plain ? (JSON.parse(plain) as DsmSession) : null };
   }
 
   async count(): Promise<number> {

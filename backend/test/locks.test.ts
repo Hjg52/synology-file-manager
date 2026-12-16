@@ -103,6 +103,20 @@ describe("password-locked folders", () => {
     expect((await list(alice, "/docs/private")).statusCode).toBe(423);
   });
 
+  it("Lock now locks the folder on every device of the account, and only that folder", async () => {
+    const id = await lockPrivate();
+    const other = (await call(alice, "POST", "/api/files/locks", { path: "/home", password: "pw12", disguise: null })).json() as { id: string };
+    await unlock(alice, id);
+    await unlock(alice2, id);
+    await unlock(alice2, other.id, "pw12");
+    expect((await list(alice2, "/docs/private")).statusCode).toBe(200);
+    expect((await call(alice, "POST", `/api/files/locks/${id}/lock`, {})).statusCode).toBe(200);
+    expect((await list(alice, "/docs/private")).statusCode).toBe(423);
+    expect((await list(alice2, "/docs/private")).statusCode).toBe(423);
+    // Other unlocked folders on the other device stay open.
+    expect((await list(alice2, "/home")).statusCode).toBe(200);
+  });
+
   it("is per user: other accounts are unaffected and can't use the lock", async () => {
     const r = await call(alice, "POST", "/api/files/locks", { path: "/home/Notes", password: "pw12", disguise: "Misc" });
     const { id } = r.json() as { id: string };
@@ -166,6 +180,55 @@ describe("password-locked folders", () => {
     const del = await call(alice, "POST", "/api/files/delete", { paths: ["/docs/private"] });
     const { taskId } = del.json() as { taskId: string };
     expect((await call(alice, "GET", `/api/files/tasks/${taskId}`)).json()).toMatchObject({ finished: true });
+    expect(await h.services.locks.forUser("alice")).toEqual([]);
+  });
+
+  it("keeps deleted files of a locked folder hidden in the Recycle Bin, and the lock follows a restore", async () => {
+    h.dsm.recycleBin = true;
+    const id = await lockPrivate();
+    await unlock(alice, id);
+    const del = async (paths: string[]) => {
+      const { taskId } = (await call(alice, "POST", "/api/files/delete", { paths })).json() as { taskId: string };
+      expect((await call(alice, "GET", `/api/files/tasks/${taskId}`)).json()).toMatchObject({ finished: true });
+    };
+    // A file deleted out of the locked folder, then the folder itself.
+    await del(["/docs/private/salary.xlsx"]);
+    await del(["/docs/private"]);
+    expect(h.dsm.find("/docs/#recycle/private/salary.xlsx")).toBeTruthy();
+    // The lock stays because the folder is in the Recycle Bin.
+    expect((await h.services.locks.forUser("alice")).map((l) => l.id)).toEqual([id]);
+    // Unlocked on this device: visible and restorable.
+    expect((await items(alice, "/docs/#recycle")).map((i) => i.name)).toContain("private");
+    // Locked again (another device never unlocked it): nothing about it shows or opens.
+    for (const w of [alice2]) {
+      const r = await list(w, "/docs/#recycle");
+      expect(r.statusCode).toBe(200);
+      expect(r.body).not.toMatch(/private|salary|Recipes/);
+      expect((await list(w, "/docs/#recycle/private")).statusCode).toBe(423);
+      const { searchId } = (await call(w, "POST", "/api/files/search", { path: "/docs", query: "a" })).json() as { searchId: string };
+      const found = await call(w, "GET", `/api/files/search/${searchId}`);
+      expect(found.statusCode).toBe(200);
+      expect(found.body).not.toMatch(/salary|private|Recipes/i);
+      expect((await call(w, "POST", "/api/files/transfer", { paths: ["/docs/#recycle/private"], dest: "/docs", mode: "move" })).statusCode).toBe(423);
+    }
+    {
+      // The device that unlocked it does find it (so the check above means something).
+      const { searchId } = (await call(alice, "POST", "/api/files/search", { path: "/docs", query: "a" })).json() as { searchId: string };
+      expect((await call(alice, "GET", `/api/files/search/${searchId}`)).body).toMatch(/salary/);
+    }
+    // Restore: the folder comes back locked.
+    const { taskId } = (await call(alice, "POST", "/api/files/transfer", { paths: ["/docs/#recycle/private"], dest: "/docs", mode: "move", overwrite: false })).json() as { taskId: string };
+    expect((await call(alice, "GET", `/api/files/tasks/${taskId}`)).json()).toMatchObject({ finished: true });
+    expect((await list(alice2, "/docs/private")).statusCode).toBe(423);
+    expect((await items(alice2, "/docs")).find((i) => i.lock)).toMatchObject({ name: "Recipes", lock: { id, state: "locked" } });
+  });
+
+  it("drops the lock of a deleted folder when there is no Recycle Bin copy", async () => {
+    h.dsm.recycleBin = false;
+    const id = await lockPrivate();
+    await unlock(alice, id);
+    const { taskId } = (await call(alice, "POST", "/api/files/delete", { paths: ["/docs/private"] })).json() as { taskId: string };
+    await call(alice, "GET", `/api/files/tasks/${taskId}`);
     expect(await h.services.locks.forUser("alice")).toEqual([]);
   });
 

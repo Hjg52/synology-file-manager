@@ -19,6 +19,17 @@ const LoginBody = z.object({
     .optional(),
 });
 
+/**
+ * Coarse device label for the "Signed-in devices" list, e.g. "iPhone · Safari".
+ * Only this is kept, never the full user agent or the IP (TD-034).
+ */
+export function deviceLabel(ua: string | undefined, how?: string): string {
+  const u = ua ?? "";
+  const os = /iPhone/.test(u) ? "iPhone" : /iPad/.test(u) ? "iPad" : /Android/.test(u) ? "Android" : /Macintosh|Mac OS X/.test(u) ? "Mac" : /Windows/.test(u) ? "Windows PC" : /Linux/.test(u) ? "Linux" : "Unknown device";
+  const br = /Edg\//.test(u) ? "Edge" : /Firefox\/|FxiOS/.test(u) ? "Firefox" : /Chrome\/|CriOS/.test(u) ? "Chrome" : /Safari\//.test(u) ? "Safari" : /AppleWebKit/.test(u) ? "app" : "browser";
+  return `${os} · ${br}${how ? ` · ${how}` : ""}`;
+}
+
 const SessionCryptoHash = (id: string) => SessionCrypto.hashId(id);
 
 const PasskeyAssertion = z.object({
@@ -245,6 +256,25 @@ export const authRoutes =
       return { removed: true };
     });
 
+    // --- Signed-in devices (TD-034) ------------------------------------------------
+
+    app.get("/sessions", { preHandler: requireSession(s) }, async (req, reply) => {
+      reply.header("cache-control", "no-store");
+      return { items: await s.sessions!.listFor(req.appSession!.username, req.appSession!.id) };
+    });
+
+    app.post("/sessions/:ref/end", { preHandler: requireSession(s) }, async (req) => {
+      const session = req.appSession!;
+      const { ref } = z.object({ ref: z.string().regex(/^[0-9a-f]{64}$/) }).parse(req.params);
+      if (ref === SessionCryptoHash(session.id)) throw new AppError("INVALID_REQUEST", "Use Sign out to end this device's session.");
+      const out = await s.sessions!.destroyByRef(session.username, ref);
+      if (!out.found) throw new AppError("NOT_FOUND", "That device is already signed out.");
+      s.locks.lockAllByHash(ref);
+      if (out.dsm) void s.dsm!.logout(out.dsm);
+      s.audit.record({ event: "logout", outcome: "success", username: session.username, ip: req.ip, detail: "one other device" });
+      return { ended: true };
+    });
+
     // --- shared helpers -----------------------------------------------------------
 
     // Replace any existing session in this browser.
@@ -263,8 +293,10 @@ export const authRoutes =
         username,
         dsm: { sid: dsmSession.sid, synoToken: dsmSession.synoToken },
         edgeIdentity: req.edgeIdentity,
-        // IP and browser are deliberately not kept with the session; the
-        // audit log records the sign-in IP for AUDIT_RETENTION_DAYS only.
+        // Only a coarse device label is kept (for "Signed-in devices"); the
+        // IP is not, and the audit log keeps the sign-in IP for
+        // AUDIT_RETENTION_DAYS only.
+        userAgent: deviceLabel(req.headers["user-agent"], how === "passkey" ? "passkey" : "password"),
       });
       setSessionCookie(reply, s.cookieName, session.id, s.config.COOKIE_SECURE);
       s.audit.record({ event: "login", outcome: "success", username, ip: req.ip, ...(how ? { detail: how } : {}) });

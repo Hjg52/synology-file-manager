@@ -76,6 +76,8 @@ export class FakeDsm {
   private bgTasks = new Map<string, { sid: string; error?: { code: number; errors?: unknown }; results?: unknown[] }>();
   /** Upload simulation: where DSM reads _sid from ("body" or "query"). */
   uploadSidFrom: "body" | "query" = "body";
+  /** Like DSM's Recycle Bin: deletes move items to "/<share>/#recycle/<same path>". */
+  recycleBin = false;
   uploads: { path: string; name: string; bytes: number; overwrite?: string; mtime?: string }[] = [];
 
   async start(): Promise<void> {
@@ -281,7 +283,7 @@ export class FakeDsm {
       let error: { code: number; errors?: unknown } | undefined;
       const denied = paths.find((p) => !writable(p));
       if (denied) error = { code: 900, errors: [{ code: 407, path: denied }] };
-      else for (const p of paths) this.remove(p);
+      else for (const p of paths) this.deleteItem(p);
       return json({ success: true, data: { taskid: newTask({ error }) } });
     }
     if (api === "SYNO.FileStation.Delete" && method === "status") {
@@ -409,6 +411,30 @@ export class FakeDsm {
 
   find(path: string): Entry | undefined {
     return this.tree[dirOf(path)]?.find((e) => e.name === baseOf(path));
+  }
+
+  private deleteItem(path: string): void {
+    const m = /^(\/[^/]+)(\/.+)$/.exec(path);
+    if (!this.recycleBin || !m || m[2]!.startsWith("/#recycle")) return this.remove(path);
+    const entry = this.find(path);
+    if (!entry) return;
+    const to = `${m[1]}/#recycle${m[2]}`;
+    // Make the folders on the way, as DSM does.
+    let dir = m[1]!;
+    for (const seg of ["#recycle", ...dirOf(m[2]!).split("/").filter(Boolean)]) {
+      if (!this.find(`${dir}/${seg}`)) (this.tree[dir] ??= []).push({ name: seg, isdir: true });
+      dir = `${dir}/${seg}`;
+      this.tree[dir] ??= [];
+    }
+    if (entry.isdir && this.find(to)?.isdir) {
+      // Already there (e.g. a file deleted from it earlier): merge.
+      for (const child of [...(this.tree[path] ?? [])]) this.deleteItem(`${path}/${child.name}`);
+      return this.remove(path);
+    }
+    if (this.find(to)) this.remove(to);
+    this.tree[dir]!.push(structuredClone(entry));
+    if (entry.isdir) this.moveTree(path, to);
+    this.remove(path);
   }
 
   private remove(path: string): void {

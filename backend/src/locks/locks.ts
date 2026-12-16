@@ -1,4 +1,4 @@
-import { createCipheriv, createDecipheriv, randomBytes, scrypt as scryptCb, timingSafeEqual, type ScryptOptions } from "node:crypto";
+import { createCipheriv, createDecipheriv, createHash, randomBytes, scrypt as scryptCb, timingSafeEqual, type ScryptOptions } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import { and, eq } from "drizzle-orm";
@@ -51,6 +51,18 @@ export const atOrUnder = (p: string, root: string) => {
   const r = norm(root);
   return a === r || a.startsWith(r + "/");
 };
+
+/**
+ * DSM's Recycle Bin keeps a deleted item's folder layout under the shared
+ * folder's "#recycle" ("/docs/secret/a.txt" -> "/docs/#recycle/secret/a.txt").
+ * Locks are checked against where an item came from, so deleting a file out of
+ * a locked folder can't make its name readable in Recently deleted (TD-034).
+ */
+export const RECYCLE = "#recycle";
+export const fromRecycle = (p: string) => p.replace(/^(\/[^/]+)\/#recycle(?=\/|$)/i, "$1");
+export const inRecycle = (p: string) => fromRecycle(p) !== p;
+/** "/docs/secret" -> "/docs/#recycle/secret" */
+export const recycleCopyOf = (p: string) => p.replace(/^(\/[^/]+)(?=\/)/, `$1/${RECYCLE}`);
 
 /** Loads the folder-lock key, creating it (mode 600) on first use. */
 export function loadLockKey(file: string): Buffer {
@@ -219,10 +231,14 @@ export class FolderLocks {
     }
   }
 
-  /** After a delete finished: forget locks on folders that no longer exist. */
-  async forgetUnder(username: string, paths: string[]): Promise<void> {
+  /**
+   * After a delete finished: forget locks on folders that no longer exist.
+   * A lock whose folder went to the Recycle Bin (`kept` says so) stays, so the
+   * deleted copy is still protected and is locked again when restored.
+   */
+  async forgetUnder(username: string, paths: string[], kept: (lockPath: string) => Promise<boolean> = async () => false): Promise<void> {
     for (const l of await this.forUser(username)) {
-      if (paths.some((p) => atOrUnder(l.path, p))) await this.remove(username, l.id);
+      if (paths.some((p) => atOrUnder(l.path, p)) && !(await kept(l.path))) await this.remove(username, l.id);
     }
   }
 
@@ -251,6 +267,17 @@ export class FolderLocks {
     for (const k of this.unlocked.get(sessionId)?.values() ?? []) k?.fill(0);
     this.unlocked.delete(sessionId);
     this.owners.delete(sessionId);
+  }
+
+  /** Locks everything in a session known only by its stored hash (ending another device's session). */
+  lockAllByHash(idHash: string): void {
+    for (const sid of [...this.owners.keys()]) if (createHash("sha256").update(sid, "utf8").digest("hex") === idHash) this.lockAll(sid);
+  }
+
+  /** Locks one folder in every session of this account ("Lock now", TD-034). */
+  lockEverywhere(username: string, id: string): void {
+    const u = username.toLowerCase();
+    for (const [sid, owner] of [...this.owners]) if (owner === u) this.lock(sid, id);
   }
 
   /** Locks everything in every session of this account (panic button). */
@@ -288,12 +315,14 @@ export class FolderLocks {
 
   /** Refuse if `path` is a locked folder or inside one. */
   async guard(username: string, sessionId: string, path: string): Promise<void> {
-    if ((await this.closed(username, sessionId)).some((l) => atOrUnder(path, l.path))) throw lockedError();
+    const p = fromRecycle(path);
+    if ((await this.closed(username, sessionId)).some((l) => atOrUnder(p, l.path))) throw lockedError();
   }
 
   /** Refuse if `path` is, is inside, or contains a locked folder (zips, copies, deletes). */
   async guardTree(username: string, sessionId: string, path: string): Promise<void> {
-    if ((await this.closed(username, sessionId)).some((l) => atOrUnder(path, l.path) || atOrUnder(l.path, path))) throw lockedError();
+    const p = fromRecycle(path);
+    if ((await this.closed(username, sessionId)).some((l) => atOrUnder(p, l.path) || atOrUnder(l.path, p))) throw lockedError();
   }
 
   /** True if `path` is or contains any lock, locked or not (moves would lose it). */
@@ -320,8 +349,17 @@ export class FolderLocks {
     let dropped = 0;
     const closed = locks.filter((l) => !this.isUnlocked(sessionId, l.id));
     for (const item of items) {
-      if (closed.some((l) => norm(item.path).startsWith(norm(l.path) + "/"))) {
+      const from = fromRecycle(item.path);
+      if (closed.some((l) => norm(from).startsWith(norm(l.path) + "/"))) {
         dropped++;
+        continue;
+      }
+      if (from !== item.path) {
+        // In the Recycle Bin: a deleted locked folder is left out entirely
+        // while locked (no disguise there), and shown plainly once unlocked.
+        const ownLock = locks.find((l) => norm(l.path) === norm(from));
+        if (ownLock && !this.isUnlocked(sessionId, ownLock.id)) dropped++;
+        else out.push(item);
         continue;
       }
       const own = locks.find((l) => norm(l.path) === norm(item.path));

@@ -9,6 +9,11 @@ import { Button, IconButton, Input } from "./ui";
 export function Modal({ title, onClose, children, footer, wide }: { title: string; onClose: () => void; children: ReactNode; footer?: ReactNode; wide?: boolean }) {
   const id = useId();
   const ref = useRef<HTMLDivElement>(null);
+  // Callers often pass a new onClose each render. Keep it in a ref so focus is
+  // only moved in once, when the dialog opens: re-running this on every
+  // keystroke sent focus back to the first field (seen on iPhone, TD-034).
+  const closeRef = useRef(onClose);
+  closeRef.current = onClose;
   useEffect(() => {
     const prev = document.activeElement as HTMLElement | null;
     const first = ref.current?.querySelector<HTMLElement>("[autofocus], input, button:not([data-close])");
@@ -16,7 +21,7 @@ export function Modal({ title, onClose, children, footer, wide }: { title: strin
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
         e.stopImmediatePropagation();
-        onClose();
+        closeRef.current();
       }
     };
     window.addEventListener("keydown", onKey, true);
@@ -24,7 +29,7 @@ export function Modal({ title, onClose, children, footer, wide }: { title: strin
       window.removeEventListener("keydown", onKey, true);
       prev?.focus?.();
     };
-  }, [onClose]);
+  }, []);
   return (
     <div className="fixed inset-0 z-[60] flex items-end justify-center bg-black/40 p-0 pb-[env(safe-area-inset-bottom)] sm:items-center sm:p-4" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
       <div

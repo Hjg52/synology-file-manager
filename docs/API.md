@@ -71,3 +71,5 @@ Session-type failures return 401 `SESSION_EXPIRED` or `UNAUTHENTICATED`; permiss
 | POST | `/api/auth/passkeys/finish` | cookie + CSRF | `{response, prf?}`: saves the passkey, or returns options for one more prompt to get PRF. |
 | POST | `/api/auth/passkeys/prf` | cookie + CSRF | `{response, prf}`: the PRF step; refuses passkeys without PRF. |
 | POST | `/api/auth/passkeys/:id/remove` | cookie + CSRF | Removes one of the caller's passkeys. |
+| GET | `/api/auth/sessions` | cookie | This account's signed-in devices: `{ref, device, createdAt, lastSeenAt, current}` (`ref` = SHA-256 of the session id). |
+| POST | `/api/auth/sessions/:ref/end` | cookie + CSRF | Signs out one other device of this account (not the current one). |
