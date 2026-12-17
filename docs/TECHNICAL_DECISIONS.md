@@ -172,3 +172,12 @@ Harry asked that uploads and downloads use the best methods: chunking, paralleli
 - **Streaming.** Unchanged principle: no file is ever buffered whole on the server; chunks go straight from the request through gunzip/hash/encrypt to disk and from disk to DSM.
 - **Progress.** The activity panel shows bytes sent, speed and time left (smoothed), then "Saving to NAS…" with a percentage of the push, then "Checking the copy on the NAS…".
 - Also fixed: `index.html` was served with `max-age=3600` despite the intended `no-cache` (the static plugin overwrote it), which could keep a home-screen app on old code for an hour after an update.
+
+### TD-036 Cloudflare Access keys refreshed ahead of time (2026-12-17, v0.7.1)
+Harry saw "Invalid Cloudflare Access token" at random while uploading several files. Every request, each upload chunk included, has its Access JWT checked against the team's signing keys. jose's `createRemoteJWKSet` cached those for 10 min and then refetched them on the request path with a 5 s timeout. With up to 6 chunks in flight the DS223 is busy, so that refetch could time out, and every request waiting on it was rejected with the same message as a forged token. Cloudflare had already accepted those tokens at the edge.
+- `CfAccessKeys` (backend/src/security/cfAccess.ts) fetches `/cdn-cgi/access/certs` at start-up and every 5 min in the background (10 s timeout, one fetch at a time). A failed refresh keeps the last good keys and logs a warning.
+- Last good keys are trusted for at most 24 h without a successful refresh. Cloudflare keeps a retired key published for 7 days after rotation, so this never drops a key that is still in use, but a NAS cut off from Cloudflare stops trusting stale keys.
+- An unknown key id triggers a refetch, at most once per 30 s, so forged key ids can't make the NAS hammer Cloudflare. If that refetch fails, the request gets a 503 because a new key can't be told apart from a forged one without the fresh set.
+- When there are no usable keys, the app answers 503 `EDGE_UNAVAILABLE` ("Connection problem: couldn't check your Cloudflare sign-in"), never 403 `ACCESS_DENIED_EDGE`. The upload client already retries 5xx and now shows "connection problem, retrying…" while a chunk waits. "Invalid token" is now reserved for tokens that really fail verification.
+- Fail-closed is kept: no request is let through without a token verified against Cloudflare's keys.
+
