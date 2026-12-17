@@ -72,6 +72,8 @@ const EnvSchema = z.object({
   UPLOAD_STAGING_DIR: z.string().optional(),
   /** How long the push of one staged file to DSM may take. */
   UPLOAD_PUSH_TIMEOUT_MINUTES: z.coerce.number().int().min(1).max(24 * 60).default(120),
+  /** How an uploaded file is checked once on the NAS: md5 (DSM hashes it, compared end to end), size, or off. */
+  UPLOAD_VERIFY: z.enum(["md5", "size", "off"]).default("md5"),
 
   LOGIN_RATE_LIMIT_PER_MINUTE: z.coerce.number().int().min(1).max(100).default(10),
   ACCOUNT_LOCKOUT_THRESHOLD: z.coerce.number().int().min(3).max(100).default(8),

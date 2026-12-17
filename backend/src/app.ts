@@ -49,6 +49,8 @@ export interface AppDeps {
   now?: () => number;
   /** Test hook: folder-lock key instead of the key file. */
   lockKey?: Buffer;
+  /** Test hook: upload chunk size and DSM MD5 poll interval. */
+  uploads?: { chunkSize?: number; verifyPollMs?: number };
 }
 
 export interface Services {
@@ -123,6 +125,8 @@ export async function buildApp(deps: AppDeps): Promise<{ app: FastifyInstance; s
         dir: config.UPLOAD_STAGING_DIR ?? join(config.DATA_DIR, "uploads"),
         maxBytes: config.UPLOAD_MAX_BYTES,
         pushTimeoutMs: config.UPLOAD_PUSH_TIMEOUT_MINUTES * 60_000,
+        verify: config.UPLOAD_VERIFY,
+        ...deps.uploads,
         now: deps.now,
       })
     : null;
@@ -248,10 +252,12 @@ export async function buildApp(deps: AppDeps): Promise<{ app: FastifyInstance; s
   // --- Static frontend (production) -----------------------------------------
   const staticDir = config.STATIC_DIR ? resolve(config.STATIC_DIR) : null;
   if (staticDir && existsSync(join(staticDir, "index.html"))) {
-    await app.register(fastifyStatic, { root: staticDir, wildcard: false, index: false, maxAge: "1h" });
+    // preCompressed: serve the .br/.gz copies made at build time when the browser accepts them.
+    await app.register(fastifyStatic, { root: staticDir, wildcard: false, index: false, maxAge: "1h", preCompressed: true });
     app.setNotFoundHandler((req, reply) => {
       if ((req.method === "GET" || req.method === "HEAD") && !req.url.startsWith("/api/")) {
-        return reply.header("cache-control", "no-cache").sendFile("index.html");
+        // cacheControl: false keeps our no-cache (the plugin would otherwise mark the page cacheable for an hour).
+        return reply.header("cache-control", "no-cache").sendFile("index.html", { cacheControl: false });
       }
       return reply.status(404).send({ error: { code: "NOT_FOUND", message: "Not found." } });
     });

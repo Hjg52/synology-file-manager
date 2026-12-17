@@ -1,5 +1,6 @@
 import type { Readable } from "node:stream";
 import type { DsmClient, DsmSession, DsmStreamResponse } from "./client.js";
+import { AppError } from "../errors.js";
 import { throwIfTaskError } from "./errors.js";
 
 /**
@@ -278,6 +279,35 @@ export class FileStation {
   async searchClean(session: DsmSession, taskId: string): Promise<void> {
     await this.dsm.call("SYNO.FileStation.Search", "stop", { taskid: j(taskId) }, session).catch(() => undefined);
     await this.dsm.call("SYNO.FileStation.Search", "clean", { taskid: j(taskId) }, session).catch(() => undefined);
+  }
+
+  /** One item's size and times (List.getinfo). DSM checks the caller may see it. */
+  async getInfo(session: DsmSession, path: string): Promise<FileItem> {
+    const d = await this.dsm.call<{ files?: (DsmFile & { code?: number })[] }>(
+      "SYNO.FileStation.List",
+      "getinfo",
+      { path: j([path]), additional: j(["size", "time"]) },
+      session,
+    );
+    const f = d.files?.[0];
+    // getinfo reports a missing item per file (code 408) rather than failing the call.
+    if (!f || f.code) throw new AppError("NOT_FOUND", "That file doesn't exist.");
+    return normalise(f);
+  }
+
+  /** Start DSM computing a file's MD5 on the NAS (SYNO.FileStation.MD5). */
+  async md5Start(session: DsmSession, path: string): Promise<string> {
+    const d = await this.dsm.call<{ taskid: string }>("SYNO.FileStation.MD5", "start", { file_path: j(path) }, session);
+    return d.taskid;
+  }
+
+  async md5Status(session: DsmSession, taskId: string): Promise<{ finished: boolean; md5?: string }> {
+    const d = await this.dsm.call<{ finished?: boolean; md5?: string }>("SYNO.FileStation.MD5", "status", { taskid: j(taskId) }, session);
+    return { finished: Boolean(d.finished), md5: typeof d.md5 === "string" ? d.md5.toLowerCase() : undefined };
+  }
+
+  async md5Stop(session: DsmSession, taskId: string): Promise<void> {
+    await this.dsm.call("SYNO.FileStation.MD5", "stop", { taskid: j(taskId) }, session).catch(() => undefined);
   }
 
   /** Push a fully staged file to DSM in one streamed multipart request. */

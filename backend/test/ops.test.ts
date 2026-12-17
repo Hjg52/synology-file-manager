@@ -1,6 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { mkdtempSync, readdirSync } from "node:fs";
 import { tmpdir } from "node:os";
+import { createHash } from "node:crypto";
+import { gzipSync } from "node:zlib";
 import { join } from "node:path";
 import { login, makeHarness, withRef, type Harness } from "./helpers.js";
 
@@ -12,7 +14,7 @@ describe("file operations", () => {
 
   beforeEach(async () => {
     staging = mkdtempSync(join(tmpdir(), "sfm-up-"));
-    h = await makeHarness({ UPLOAD_STAGING_DIR: staging });
+    h = await makeHarness({ UPLOAD_STAGING_DIR: staging }, { uploads: { chunkSize: 100, verifyPollMs: 5 } });
     const a = await login(h, "alice", "alice-pw");
     const b = await login(h, "bob", "bob-pw");
     alice = { cookie: a.cookie!, csrf: a.body.csrfToken! };
@@ -136,14 +138,24 @@ describe("file operations", () => {
   });
 
   describe("chunked upload", () => {
-    const upload = async (who: typeof alice, dest: string, name: string, data: Buffer, chunk: number, overwrite = false) => {
+    const sha = (b: Buffer) => createHash("sha256").update(b).digest("base64");
+    const putChunk = (who: typeof alice, id: string, off: number, part: Buffer, extra: Record<string, string> = {}) =>
+      call(who, "PUT", `/api/files/uploads/${id}?offset=${off}`, part, { "content-type": "application/octet-stream", "x-chunk-sha256": sha(part), ...extra });
+    const upload = async (who: typeof alice, dest: string, name: string, data: Buffer, overwrite = false) => {
       const c = await call(who, "POST", "/api/files/uploads", { dest, name, size: data.length, mtime: 1700000000000, overwrite });
       if (c.statusCode !== 200) return c;
-      const { id } = c.json() as { id: string };
-      for (let off = 0; off < data.length; off += chunk) {
-        const part = data.subarray(off, off + chunk);
-        const r = await call(who, "PUT", `/api/files/uploads/${id}?offset=${off}`, part, { "content-type": "application/octet-stream" });
-        expect(r.statusCode, r.body).toBe(200);
+      const { id, chunkSize } = c.json() as { id: string; chunkSize: number };
+      // Send chunks in parallel (up to 4 at once) and out of order, as the browser does.
+      const offsets: number[] = [];
+      for (let off = 0; off < data.length; off += chunkSize) offsets.push(off);
+      offsets.reverse();
+      for (let i = 0; i < offsets.length; i += 4) {
+        await Promise.all(
+          offsets.slice(i, i + 4).map(async (off) => {
+            const r = await putChunk(who, id, off, data.subarray(off, off + chunkSize));
+            expect(r.statusCode, r.body).toBe(200);
+          }),
+        );
       }
       const done = await call(who, "POST", `/api/files/uploads/${id}/complete`);
       expect(done.statusCode).toBe(200);
@@ -151,50 +163,125 @@ describe("file operations", () => {
       return call(who, "GET", `/api/files/uploads/${id}`);
     };
 
-    it("stages chunks then pushes one file to DSM with the user's session", async () => {
+    it("stages chunks (in any order) then pushes one file to DSM with the user's session and verifies it", async () => {
       const data = Buffer.from("hello chunked world, ".repeat(50));
-      const st = await upload(alice, "/home", "greeting – ü.txt", data, 100);
-      expect(st.json()).toMatchObject({ state: "done", received: data.length });
+      const st = await upload(alice, "/home", "greeting – ü.txt", data);
+      expect(st.json()).toMatchObject({ state: "done", received: data.length, pushed: data.length, verified: "md5" });
       expect(h.dsm.uploads.at(-1)).toMatchObject({ path: "/home", name: "greeting – ü.txt", bytes: data.length, mtime: "1700000000000" });
-      expect(h.dsm.find("/home/greeting – ü.txt")?.size).toBe(data.length);
+      expect(h.dsm.find("/home/greeting – ü.txt")?.content).toBe(data.toString("latin1"));
+      expect(h.dsm.md5Requests).toBe(1);
       expect(readdirSync(staging)).toEqual([]);
     });
 
+    it("reports a NAS copy that doesn't match what was sent", async () => {
+      h.dsm.corruptUploads = 1;
+      const st = await upload(alice, "/home", "bad.bin", Buffer.alloc(250, 3));
+      expect(st.json()).toMatchObject({ state: "error", error: { code: "INTERNAL" } });
+      expect((st.json() as { error: { message: string } }).error.message).toMatch(/doesn't match/);
+    });
+
+    it("falls back to a size check when DSM has no MD5 API", async () => {
+      h.dsm.noMd5 = true;
+      await h.services.dsm!.discover(true);
+      const st = await upload(alice, "/home", "s.bin", Buffer.alloc(150, 1));
+      expect(st.json()).toMatchObject({ state: "done", verified: "size" });
+    });
+
+    it("retries the push when the NAS connection drops, accepting a copy that landed", async () => {
+      h.dsm.dropUploadReplies = 1;
+      const data = Buffer.from("x".repeat(120));
+      const st = await upload(alice, "/home", "lost-reply.txt", data);
+      expect(st.json()).toMatchObject({ state: "done", verified: "md5" });
+      expect(h.dsm.find("/home/lost-reply.txt")?.size).toBe(120);
+    });
+
     it("surfaces DSM's verdict: permission denied and name conflicts", async () => {
-      const denied = await upload(bob, "/docs", "x.txt", Buffer.from("x"), 10);
+      const denied = await upload(bob, "/docs", "x.txt", Buffer.from("x"));
       expect(denied.json()).toMatchObject({ state: "error", error: { code: "FORBIDDEN" } });
-      const clash = await upload(alice, "/home", "todo.txt", Buffer.from("new"), 10);
+      const clash = await upload(alice, "/home", "todo.txt", Buffer.from("new"));
       expect(clash.json()).toMatchObject({ state: "error", error: { code: "CONFLICT" } });
-      const over = await upload(alice, "/home", "todo.txt", Buffer.from("new"), 10, true);
+      const over = await upload(alice, "/home", "todo.txt", Buffer.from("new"), true);
       expect(over.json()).toMatchObject({ state: "done" });
       expect(h.dsm.find("/home/todo.txt")?.content).toBe("new");
     });
 
     it("accepts chunks far larger than the JSON body limit", async () => {
+      await h.close();
+      h = await makeHarness({ UPLOAD_STAGING_DIR: staging }, { uploads: { chunkSize: 2 * 1024 * 1024 } });
+      const a = await login(h, "alice", "alice-pw");
+      alice = { cookie: a.cookie!, csrf: a.body.csrfToken! };
       const data = Buffer.alloc(3 * 1024 * 1024, 7);
-      const st = await upload(alice, "/home", "big.bin", data, 2 * 1024 * 1024);
+      const st = await upload(alice, "/home", "big.bin", data);
       expect(st.json()).toMatchObject({ state: "done", received: data.length });
       expect(h.dsm.find("/home/big.bin")?.size).toBe(data.length);
     });
 
     it("falls back to a query-string sid if DSM ignores the multipart one", async () => {
       h.dsm.uploadSidFrom = "query";
-      const st = await upload(alice, "/home", "q.txt", Buffer.from("abc"), 10);
+      const st = await upload(alice, "/home", "q.txt", Buffer.from("abc"));
       expect(st.json()).toMatchObject({ state: "done" });
     });
 
-    it("rejects out-of-order, oversized and foreign chunks", async () => {
-      const c = await call(alice, "POST", "/api/files/uploads", { dest: "/home", name: "a.bin", size: 10 });
+    it("accepts gzip-compressed chunks and checks the decoded bytes", async () => {
+      const data = Buffer.from("compressible text ".repeat(20)); // 360 bytes, 4 chunks
+      const c = await call(alice, "POST", "/api/files/uploads", { dest: "/home", name: "z.txt", size: data.length });
       const { id } = c.json() as { id: string };
-      const put = (who: typeof alice, off: number, body: Buffer) => call(who, "PUT", `/api/files/uploads/${id}?offset=${off}`, body, { "content-type": "application/octet-stream" });
-      expect((await put(alice, 5, Buffer.from("abcde"))).statusCode).toBe(409);
-      expect((await put(alice, 0, Buffer.from("abcdefghijk"))).statusCode).toBe(400);
-      expect((await put(bob, 0, Buffer.from("abc"))).statusCode).toBe(404);
-      expect((await put(alice, 0, Buffer.from("abcde"))).statusCode).toBe(200);
+      for (let off = 0; off < data.length; off += 100) {
+        const part = data.subarray(off, off + 100);
+        const r = await call(alice, "PUT", `/api/files/uploads/${id}?offset=${off}`, gzipSync(part), {
+          "content-type": "application/octet-stream",
+          "content-encoding": "gzip",
+          "x-chunk-length": String(part.length),
+          "x-chunk-sha256": sha(part),
+        });
+        expect(r.statusCode, r.body).toBe(200);
+      }
+      // A compressed chunk without its decoded length is refused; so is a bomb.
+      const noLen = await call(alice, "PUT", `/api/files/uploads/${id}?offset=0`, gzipSync(data.subarray(0, 100)), { "content-type": "application/octet-stream", "content-encoding": "gzip" });
+      expect(noLen.statusCode).toBe(400);
+      const bomb = await call(alice, "PUT", `/api/files/uploads/${id}?offset=0`, gzipSync(Buffer.alloc(10 * 1024 * 1024)), { "content-type": "application/octet-stream", "content-encoding": "gzip", "x-chunk-length": "100" });
+      expect(bomb.statusCode).toBe(400);
+      // The bomb un-received chunk 0: send it again, then finish.
+      expect((await putChunk(alice, id, 0, data.subarray(0, 100))).statusCode).toBe(200);
+      expect((await call(alice, "POST", `/api/files/uploads/${id}/complete`)).statusCode).toBe(200);
+      await h.services.uploads!.settled();
+      expect(h.dsm.find("/home/z.txt")?.content).toBe(data.toString("latin1"));
+    });
+
+    it("rejects corrupted, misaligned, oversized and foreign chunks", async () => {
+      const c = await call(alice, "POST", "/api/files/uploads", { dest: "/home", name: "a.bin", size: 150 });
+      const { id } = c.json() as { id: string };
+      const body = Buffer.alloc(100, 1);
+      expect((await putChunk(alice, id, 50, body.subarray(0, 50))).statusCode).toBe(400); // not on a chunk boundary
+      expect((await putChunk(alice, id, 0, Buffer.alloc(101))).statusCode).toBe(400); // too long
+      expect((await putChunk(alice, id, 100, Buffer.alloc(40))).statusCode).toBe(400); // last chunk must be 50
+      const corrupt = await call(alice, "PUT", `/api/files/uploads/${id}?offset=0`, body, { "content-type": "application/octet-stream", "x-chunk-sha256": sha(Buffer.alloc(100, 2)) });
+      expect(corrupt.statusCode).toBe(400);
+      expect(corrupt.json()).toMatchObject({ error: { message: expect.stringMatching(/checksum/) } });
+      expect((await putChunk(bob, id, 0, body)).statusCode).toBe(404);
+      expect((await putChunk(alice, id, 0, body)).statusCode).toBe(200);
       expect((await call(alice, "POST", `/api/files/uploads/${id}/complete`)).statusCode).toBe(409);
       expect((await call(bob, "DELETE", `/api/files/uploads/${id}`)).statusCode).toBe(404);
       expect((await call(alice, "DELETE", `/api/files/uploads/${id}`)).statusCode).toBe(200);
       expect(readdirSync(staging)).toEqual([]);
+    });
+
+    it("resumes an unfinished upload of the same file, even from a new sign-in", async () => {
+      const data = Buffer.from("r".repeat(250));
+      const meta = { dest: "/home", name: "resume.bin", size: data.length, mtime: 1700000000000 };
+      const first = (await call(alice, "POST", "/api/files/uploads", meta)).json() as { id: string };
+      expect((await putChunk(alice, first.id, 100, data.subarray(100, 200))).statusCode).toBe(200);
+      const again = await login(h, "alice", "alice-pw");
+      const alice2 = { cookie: again.cookie!, csrf: again.body.csrfToken! };
+      const resumed = (await call(alice2, "POST", "/api/files/uploads", meta)).json() as { id: string; received: number; doneChunks: number[] };
+      expect(resumed).toMatchObject({ id: first.id, received: 100, doneChunks: [1] });
+      // Another account never picks it up.
+      const other = (await call(bob, "POST", "/api/files/uploads", meta)).json() as { id: string };
+      expect(other.id).not.toBe(first.id);
+      for (const off of [0, 200]) expect((await putChunk(alice2, first.id, off, data.subarray(off, off + 100))).statusCode).toBe(200);
+      expect((await call(alice2, "POST", `/api/files/uploads/${first.id}/complete`)).statusCode).toBe(200);
+      await h.services.uploads!.settled();
+      expect(h.dsm.find("/home/resume.bin")?.content).toBe(data.toString("latin1"));
     });
 
     it("refuses files over the configured limit", async () => {

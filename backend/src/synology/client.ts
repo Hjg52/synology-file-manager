@@ -44,6 +44,7 @@ export const SUPPORTED_VERSIONS: Record<string, [number, number]> = {
   "SYNO.FileStation.Delete": [1, 2],
   "SYNO.FileStation.Search": [1, 2],
   "SYNO.FileStation.DirSize": [1, 2],
+  "SYNO.FileStation.MD5": [1, 2],
   "SYNO.FileStation.Upload": [2, 2], // v2: plain multipart fields, overwrite=true|false (v3 changed the values)
 };
 
@@ -62,6 +63,7 @@ export const DISCOVERED_APIS = [
   "SYNO.FileStation.DirSize",
   "SYNO.FileStation.Sharing",
   "SYNO.FileStation.Thumb",
+  "SYNO.FileStation.MD5",
 ];
 
 type Family = "auth" | "filestation";

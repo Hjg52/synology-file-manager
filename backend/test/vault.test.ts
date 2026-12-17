@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { randomBytes } from "node:crypto";
 import { mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -104,6 +105,10 @@ describe("encrypted folders", () => {
     const dl = await call("GET", "/api/files/download?path=/home/Notes/Tax/return 2024.pdf");
     expect(dl.statusCode).toBe(200);
     expect(dl.body).toBe("SECRET-TAX!");
+    expect(dl.headers["repr-digest"]).toBe(`sha-256=:${createHash("sha256").update("SECRET-TAX!").digest("base64")}:`);
+    const dlPart = await call("GET", "/api/files/download?path=/home/Notes/Tax/return 2024.pdf", undefined, { range: "bytes=7-" });
+    expect(dlPart.statusCode).toBe(206);
+    expect(dlPart.body).toBe("TAX!");
     const full = await call("GET", "/api/files/stream?path=/home/Notes/photo.jpg");
     expect(full.rawPayload.equals(big)).toBe(true);
     const part = await call("GET", "/api/files/stream?path=/home/Notes/photo.jpg", undefined, { range: "bytes=65000-140000" });

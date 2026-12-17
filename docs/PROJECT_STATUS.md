@@ -1,6 +1,6 @@
 # Project status
 
-_Last updated: 2026-12-15 (v0.6.4)_
+_Last updated: 2026-12-17 (v0.7.0)_
 
 ## Where we are
 Live on the DS223 behind Cloudflare Tunnel + Access since 2026-12-14 (sign-in, browsing, downloads, media). v0.2.0 adds the file-manager features below; they pass automated tests against the fake DSM and a browser walkthrough, but **have not yet been exercised on the real NAS**.
@@ -14,6 +14,7 @@ Live on the DS223 behind Cloudflare Tunnel + Access since 2026-12-14 (sign-in, b
 - v0.3.0: password-locked folders with an optional disguise name, unlocked until the page is reloaded (TD-019); one click opens folders and media, Shift/Ctrl/right click selects (TD-020); home screen icon and web app manifest (TD-021).
 - v0.4.0: encrypted folders (TD-022): a locked folder can be converted in two verified steps so its files are stored AES-256-GCM encrypted on the NAS; browse, view, stream, upload, rename, delete and search inside it; decrypt back; standalone recovery script `scripts/decrypt-vault.mjs`. Upload staging is now encrypted at rest.
 - v0.5.0: panic button (TD-023), PDF/text previews and audio playlists (TD-024), storage dashboard (TD-025).
+- v0.7.0 (TD-035): faster, safer transfers. Uploads: 8 MiB chunks sent 3 at a time, any order; SHA-256 per chunk; gzip for compressible file types; automatic retries with backoff and offline wait; resume after Retry, reload or re-sign-in (only missing chunks sent); push to DSM retried; stored copy verified with DSM's MD5 (`UPLOAD_VERIFY`); speed and time left shown. Downloads: resumable with ETag/Last-Modified + If-Range, Range for encrypted folders too. App files pre-compressed (brotli/gzip); index.html no longer cached for an hour. Tested against the fake DSM and in Chromium (throttled and offline); DSM's MD5 API not yet tried on the real NAS (falls back to a size check if it fails).
 - v0.6.4 (TD-034): signed-in devices list with per-device sign out; "Lock now" relocks the folder on all your devices; Recently deleted (DSM Recycle Bin: restore / delete for good), with locked folders' deleted files kept hidden; PIN confirm box no longer loses focus on iPhone.
 - v0.6.3: the page reloads itself once when the server reports a newer version (home-screen apps kept running old code after NAS updates).
 - v0.6.2: Bitwarden (no-PRF) passkeys work via a browser-held non-extractable key plus a PIN, this device only (TD-033); 5 wrong unlocks delete a passkey; browser-key passkeys need password + code after 30 days unused; clearer error names the passkey provider.

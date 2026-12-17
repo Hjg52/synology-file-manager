@@ -15,7 +15,7 @@ Mutating requests (`POST`, `PUT`, `DELETE`) must send `X-CSRF-Token` (the value 
 | GET | `/api/files/info` | cookie | `{username, hostname, supportSharing}` |
 | GET | `/api/files/shares` | cookie | Query: `offset, limit (≤1000), sortBy (name|mtime), sortDir`. → `{items, total, offset}` |
 | POST | `/api/files/list` | cookie + CSRF | Body: `{path, offset?, limit?, sortBy? (name|size|mtime|type), sortDir?}`. POST so folder names stay out of URLs. |
-| GET | `/api/files/download` | cookie | Query: `r` (item ref). Streams the file as an attachment. Forwards `Range`. |
+| GET | `/api/files/download` | cookie | Query: `r` (item ref). Streams the file as an attachment with `Content-Length`, `Accept-Ranges`, `ETag` and `Last-Modified` (from DSM's size + mtime). `Range` (one range) → 206; `If-Range` that doesn't match → whole file (200), so a resumed download never mixes versions. Encrypted-folder files also carry `Repr-Digest: sha-256=:…:`. |
 | GET | `/api/files/stream` | cookie | Query: `r`. Inline media for the viewer (allow-listed image/video/audio types only; never SVG/HTML). Honours `Range` (passes DSM's 206 through, or slices the stream itself if DSM ignores Range). Sandboxed CSP. |
 | GET | `/api/files/thumb` | cookie | Query: `r`, `size` (`small`/`medium`/`large`), optional `v` (mtime cache-buster). DSM-generated JPEG via `SYNO.FileStation.Thumb`. Max 4 concurrent DSM thumbnail jobs. |
 
@@ -29,10 +29,10 @@ Mutating requests (`POST`, `PUT`, `DELETE`) must send `X-CSRF-Token` (the value 
 | POST | `/api/files/search` | cookie + CSRF | `{path, query}` → `{searchId}`. Recursive DSM search (`SYNO.FileStation.Search`) as the user. |
 | GET | `/api/files/search/:id` | cookie | Query `offset, limit (≤500)` → `{finished, items, total, offset}`. Poll until `finished`. |
 | DELETE | `/api/files/search/:id` | cookie + CSRF | Stops and cleans the DSM search. |
-| POST | `/api/files/uploads` | cookie + CSRF | `{dest, name, size, mtime?, overwrite?}` → upload status + `chunkSize`. Checks the size limit and staging space. |
-| PUT | `/api/files/uploads/:id?offset=N` | cookie + CSRF | Raw `application/octet-stream` chunk (≤64 MB, `Content-Length` required). Must start at the server's `received` offset; a failed chunk is rolled back and can be resent. |
-| POST | `/api/files/uploads/:id/complete` | cookie + CSRF | All bytes received: pushes the file to DSM in the background with the user's session. |
-| GET | `/api/files/uploads/:id` | cookie | `{id, name, dest, size, received, state: receiving\|pushing\|done\|error, error?}` |
+| POST | `/api/files/uploads` | cookie + CSRF | `{dest, name, size, mtime?, overwrite?}` → upload status (incl. `chunkSize`, `doneChunks`). Checks the size limit and staging space. If the same account has an unfinished upload of the same file (folder, name, size, mtime) it is returned instead, so the client resumes it. |
+| PUT | `/api/files/uploads/:id?offset=N` | cookie + CSRF | One chunk, `application/octet-stream`. `offset` is a multiple of `chunkSize` (8 MiB); length is exactly `chunkSize` (last chunk: the rest). Chunks may arrive in any order, up to 4 at once (503 `BUSY` beyond that). Headers: `X-Chunk-SHA256` (base64 SHA-256 of the decoded bytes; mismatch → 400, resend), `Content-Encoding: gzip` optional with `X-Chunk-Length` (decoded length). A chunk sent again replaces itself. |
+| POST | `/api/files/uploads/:id/complete` | cookie + CSRF | All chunks received: pushes the file to DSM in the background with the user's session (retried if the connection drops), re-checking every chunk's hash, then verifies the stored copy (`UPLOAD_VERIFY`). |
+| GET | `/api/files/uploads/:id` | cookie | `{id, name, dest, size, received, pushed, chunkSize, doneChunks?, state: receiving\|pushing\|verifying\|done\|error, verified?: md5\|size\|none, error?}` |
 | DELETE | `/api/files/uploads/:id` | cookie + CSRF | Abort and delete the staged data. |
 | GET | `/api/files/favourites` | cookie | `{items: [{path, name, isDir, ref}]}` for the signed-in user. |
 | POST | `/api/files/favourites` | cookie + CSRF | `{path, isDir}`. Max 200. A bookmark only; it never grants access. |

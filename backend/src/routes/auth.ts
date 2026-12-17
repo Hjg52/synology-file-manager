@@ -330,8 +330,9 @@ export const authRoutes =
       const ended = await s.sessions!.destroyAllFor(session.username);
       s.tasks.dropOwner(session.id);
       s.locks.lockAll(session.id);
-      await s.uploads?.dropOwner(session.id);
-      // Other sessions' staged uploads and task tracking are swept on schedule.
+      // Unfinished uploads of every session of this account (they could otherwise be resumed).
+      await s.uploads?.dropUser(session.username);
+      // Other sessions' task tracking is swept on schedule.
       for (const dsm of ended) if (dsm) void s.dsm!.logout(dsm, { force: true });
       clearSessionCookie(reply, s.cookieName, s.config.COOKIE_SECURE);
       s.audit.record({ event: "logout", outcome: "success", username: session.username, ip: req.ip, detail: `all sessions (${ended.length})` });
@@ -351,7 +352,7 @@ export const authRoutes =
       s.vaults?.stop(locks.map((l) => l.vaultId));
       const ended = await s.sessions!.destroyAllFor(session.username);
       s.tasks.dropOwner(session.id);
-      await s.uploads?.dropOwner(session.id);
+      await s.uploads?.dropUser(session.username);
       for (const dsm of ended) if (dsm) void s.dsm!.logout(dsm, { force: true });
       clearSessionCookie(reply, s.cookieName, s.config.COOKIE_SECURE);
       reply.header("clear-site-data", '"cache", "cookies", "storage"');
