@@ -116,7 +116,7 @@ export async function buildApp(deps: AppDeps): Promise<{ app: FastifyInstance; s
   const cookieName = config.COOKIE_SECURE ? "__Host-sfm_session" : "sfm_session";
   const cf =
     config.cfAccessEnabled && config.CF_ACCESS_TEAM_DOMAIN && config.CF_ACCESS_AUD
-      ? new CfAccessVerifier(config.CF_ACCESS_TEAM_DOMAIN, config.CF_ACCESS_AUD, deps.cfJwks)
+      ? new CfAccessVerifier(config.CF_ACCESS_TEAM_DOMAIN, config.CF_ACCESS_AUD, { jwks: deps.cfJwks, logger: logger.child({ module: "cf-access" }) })
       : null;
 
   const tasks = new TaskRegistry(deps.now);
@@ -284,7 +284,10 @@ export async function buildApp(deps: AppDeps): Promise<{ app: FastifyInstance; s
     timer.unref();
     app.addHook("onClose", async () => clearInterval(timer));
   }
+  // Fetch Cloudflare Access keys ahead of time, off the request path (TD-036).
+  cf?.start();
   app.addHook("onClose", async () => {
+    cf?.stop();
     if (!deps.db) db.$client.close();
   });
 

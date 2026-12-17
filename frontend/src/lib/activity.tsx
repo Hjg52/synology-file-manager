@@ -82,6 +82,8 @@ export function ActivityProvider({ children }: { children: ReactNode }) {
           const todo = chunksToSend(file.size, chunkSize, created.doneChunks);
           let acked = created.received;
           const inFlight = new Map<number, number>();
+          // Chunks waiting to be sent again after a temporary failure.
+          let retrying = 0;
           const meter = new RateMeter();
           let lastPaint = 0;
           const paint = (force = false) => {
@@ -96,6 +98,7 @@ export function ActivityProvider({ children }: { children: ReactNode }) {
             if (rate) parts.push(`${formatBytes(rate)}/s`);
             const eta = formatEta(file.size - sent, rate);
             if (eta) parts.push(eta);
+            if (retrying) parts.push(retryNote);
             patch(key, { progress: file.size ? sent / file.size : 1, transfer: parts.join(", ") });
           };
           paint(true);
@@ -128,7 +131,13 @@ export function ActivityProvider({ children }: { children: ReactNode }) {
               } catch (e) {
                 inFlight.delete(index);
                 if (!isRetryable(e) || attempt >= CHUNK_ATTEMPTS) throw e;
-                await sleep(backoffMs(attempt), ctl.signal);
+                retrying++;
+                paint(true);
+                try {
+                  await sleep(backoffMs(attempt), ctl.signal);
+                } finally {
+                  retrying--;
+                }
               }
             }
           };
@@ -273,6 +282,9 @@ export function ActivityProvider({ children }: { children: ReactNode }) {
   const value = useMemo(() => ({ items, busy, upload, runTask, dismiss, clearFinished }), [items, busy, upload, runTask, dismiss, clearFinished]);
   return <ActivityContext.Provider value={value}>{children}</ActivityContext.Provider>;
 }
+
+/** Shown on an upload while a chunk waits to be resent: a connection problem, not a sign-in problem. */
+export const retryNote = "connection problem, retrying…";
 
 /** Run a small request again on transient failures (network blips, a busy server). */
 async function withRetry<T>(fn: () => Promise<T>, signal: AbortSignal): Promise<T> {
