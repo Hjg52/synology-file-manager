@@ -1,13 +1,15 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { ApiError, endpoints, putChunk } from "../api/client";
+import { formatBytes } from "./format";
+import { backoffMs, CHUNK_ATTEMPTS, CHUNKS_PER_FILE, canGzip, chunksToSend, FILES_AT_ONCE, formatEta, isCompressible, isRetryable, prepareChunk, RateMeter, sleep, waitOnline } from "./transfer";
 
 /**
  * Background work the user started: uploads and DSM tasks (copy, move,
  * delete). Lives above the browser page so it survives folder navigation.
  */
 
-export type ActivityState = "queued" | "running" | "saving" | "done" | "error" | "conflict" | "cancelled";
+export type ActivityState = "queued" | "running" | "saving" | "verifying" | "done" | "error" | "conflict" | "cancelled";
 
 export interface Activity {
   key: string;
@@ -17,6 +19,8 @@ export interface Activity {
   state: ActivityState;
   /** 0..1, or null when unknown. */
   progress: number | null;
+  /** Uploads: "1.2 GB of 7.7 GB, 11 MB/s, 9 min left". */
+  transfer?: string;
   error?: string;
   cancel?: () => void;
   retry?: () => void;
@@ -33,12 +37,9 @@ interface Ctx {
 }
 
 const ActivityContext = createContext<Ctx | null>(null);
-const UPLOAD_CONCURRENCY = 2;
-const CHUNK_RETRIES = 4;
 
 let seq = 0;
 const nextKey = () => `a${++seq}`;
-const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 export function ActivityProvider({ children }: { children: ReactNode }) {
   const [items, setItems] = useState<Activity[]>([]);
@@ -54,7 +55,7 @@ export function ActivityProvider({ children }: { children: ReactNode }) {
   const refresh = useCallback(() => qc.invalidateQueries({ queryKey: ["list"] }), [qc]);
 
   const pump = useCallback(() => {
-    while (running.current < UPLOAD_CONCURRENCY && queue.current.length) {
+    while (running.current < FILES_AT_ONCE && queue.current.length) {
       const job = queue.current.shift()!;
       running.current++;
       void job().finally(() => {
@@ -67,59 +68,133 @@ export function ActivityProvider({ children }: { children: ReactNode }) {
   const startUpload = useCallback(
     (key: string, dest: string, file: File, overwrite: boolean) => {
       const ctl = new AbortController();
-      patch(key, { state: "queued", progress: 0, error: undefined, cancel: () => ctl.abort(), retry: undefined });
+      patch(key, { state: "queued", progress: 0, transfer: undefined, error: undefined, cancel: () => ctl.abort(), retry: undefined });
       queue.current.push(async () => {
         if (ctl.signal.aborted) return patch(key, { state: "cancelled", cancel: undefined });
         let id: string | null = null;
         try {
           patch(key, { state: "running" });
-          const created = await endpoints.uploadCreate({ dest, name: file.name, size: file.size, mtime: file.lastModified || undefined, overwrite });
+          // Picks up where an earlier attempt stopped (same file, folder and account), even after a reload.
+          const created = await withRetry(() => endpoints.uploadCreate({ dest, name: file.name, size: file.size, mtime: file.lastModified || undefined, overwrite }), ctl.signal);
           id = created.id;
-          const chunk = created.chunkSize;
-          let offset = 0;
-          while (offset < file.size) {
-            const end = Math.min(offset + chunk, file.size);
-            let attempt = 0;
-            for (;;) {
+          const uploadId = id;
+          const { chunkSize } = created;
+          const todo = chunksToSend(file.size, chunkSize, created.doneChunks);
+          let acked = created.received;
+          const inFlight = new Map<number, number>();
+          const meter = new RateMeter();
+          let lastPaint = 0;
+          const paint = (force = false) => {
+            const now = performance.now();
+            if (!force && now - lastPaint < 250) return;
+            lastPaint = now;
+            let sent = acked;
+            for (const n of inFlight.values()) sent += n;
+            sent = Math.min(sent, file.size);
+            const rate = meter.sample(sent);
+            const parts = [`${formatBytes(sent)} of ${formatBytes(file.size)}`];
+            if (rate) parts.push(`${formatBytes(rate)}/s`);
+            const eta = formatEta(file.size - sent, rate);
+            if (eta) parts.push(eta);
+            patch(key, { progress: file.size ? sent / file.size : 1, transfer: parts.join(", ") });
+          };
+          paint(true);
+
+          // Compress only types that usually shrink, and stop if the first chunks don't.
+          let gzip = canGzip() && isCompressible(file.name);
+          let gzipMisses = 0;
+          const sendChunk = async (index: number) => {
+            const offset = index * chunkSize;
+            const blob = file.slice(offset, Math.min(offset + chunkSize, file.size));
+            for (let attempt = 1; ; attempt++) {
+              await waitOnline(ctl.signal);
               try {
-                const st = await putChunk(id, offset, file.slice(offset, end), (n) => patch(key, { progress: (offset + n) / file.size }), ctl.signal);
-                offset = st.received;
-                break;
+                const body = await prepareChunk(blob, { tryGzip: gzip && attempt === 1 });
+                if (gzip && !body.gzip && ++gzipMisses >= 2) gzip = false;
+                await putChunk(
+                  uploadId,
+                  offset,
+                  body,
+                  (loaded, total) => {
+                    inFlight.set(index, total ? (loaded / total) * blob.size : 0);
+                    paint();
+                  },
+                  ctl.signal,
+                );
+                inFlight.delete(index);
+                acked += blob.size;
+                paint();
+                return;
               } catch (e) {
-                if ((e as Error).name === "AbortError" || (e instanceof ApiError && e.status && e.status !== 409 && e.status < 500 && e.code !== "INVALID_REQUEST")) throw e;
-                if (++attempt > CHUNK_RETRIES) throw e;
-                await sleep(1000 * 2 ** attempt);
-                // Resume from wherever the server actually got to.
-                offset = (await endpoints.uploadStatus(id)).received;
+                inFlight.delete(index);
+                if (!isRetryable(e) || attempt >= CHUNK_ATTEMPTS) throw e;
+                await sleep(backoffMs(attempt), ctl.signal);
               }
             }
-            patch(key, { progress: offset / file.size });
-          }
-          patch(key, { state: "saving", progress: null, cancel: undefined });
-          await endpoints.uploadComplete(id);
-          for (;;) {
-            await sleep(800);
-            const st = await endpoints.uploadStatus(id);
+          };
+          // A small pool: CHUNKS_PER_FILE chunks travel at once.
+          let next = 0;
+          let failed: unknown = null;
+          const worker = async () => {
+            while (!failed && next < todo.length) {
+              const index = todo[next++]!;
+              try {
+                await sendChunk(index);
+              } catch (e) {
+                failed ??= e;
+              }
+            }
+          };
+          await Promise.all(Array.from({ length: Math.min(CHUNKS_PER_FILE, todo.length) }, worker));
+          if (failed) throw failed;
+          paint(true);
+
+          patch(key, { state: "saving", progress: 0, transfer: undefined, cancel: undefined });
+          await withRetry(async () => {
+            try {
+              await endpoints.uploadComplete(uploadId);
+            } catch (e) {
+              // An earlier attempt may have got through even though its reply was lost.
+              const st = await endpoints.uploadStatus(uploadId).catch(() => null);
+              if (st && st.state !== "receiving") return;
+              throw e;
+            }
+          }, ctl.signal);
+          for (let misses = 0; ; ) {
+            await sleep(1000);
+            let st;
+            try {
+              st = await endpoints.uploadStatus(uploadId);
+              misses = 0;
+            } catch (e) {
+              // Keep polling through brief network trouble; the server finishes regardless.
+              if (!isRetryable(e) || ++misses > 30) throw e;
+              continue;
+            }
             if (st.state === "done") break;
             if (st.state === "error") throw new ApiError(st.error?.code ?? "INTERNAL", st.error?.message ?? "Upload failed.", 500);
+            if (st.state === "verifying") patch(key, { state: "verifying", progress: null });
+            else if (st.state === "pushing") patch(key, { progress: st.size ? st.pushed / st.size : null });
           }
-          patch(key, { state: "done", progress: 1, cancel: undefined });
+          patch(key, { state: "done", progress: 1, transfer: undefined, cancel: undefined });
           void refresh();
         } catch (e) {
           if ((e as Error).name === "AbortError") {
             if (id) void endpoints.uploadAbort(id).catch(() => undefined);
-            return patch(key, { state: "cancelled", cancel: undefined });
+            return patch(key, { state: "cancelled", transfer: undefined, cancel: undefined });
           }
           const err = e as ApiError;
-          if (err.code === "CONFLICT" && !overwrite) {
+          if (err.code === "CONFLICT" && !overwrite && err.status !== 409) {
             return patch(key, {
               state: "conflict",
+              transfer: undefined,
               cancel: undefined,
               error: "A file with this name already exists.",
               retry: () => startUpload(key, dest, file, true),
             });
           }
-          patch(key, { state: "error", cancel: undefined, error: err.message, retry: () => startUpload(key, dest, file, overwrite) });
+          // Retry resumes: chunks the server already has aren't sent again.
+          patch(key, { state: "error", transfer: undefined, cancel: undefined, error: err.message, retry: () => startUpload(key, dest, file, overwrite) });
         }
       });
       pump();
@@ -197,6 +272,20 @@ export function ActivityProvider({ children }: { children: ReactNode }) {
 
   const value = useMemo(() => ({ items, busy, upload, runTask, dismiss, clearFinished }), [items, busy, upload, runTask, dismiss, clearFinished]);
   return <ActivityContext.Provider value={value}>{children}</ActivityContext.Provider>;
+}
+
+/** Run a small request again on transient failures (network blips, a busy server). */
+async function withRetry<T>(fn: () => Promise<T>, signal: AbortSignal): Promise<T> {
+  for (let attempt = 1; ; attempt++) {
+    await waitOnline(signal);
+    try {
+      return await fn();
+    } catch (e) {
+      // A 400 here is a real answer (e.g. file too large), not damage on the way.
+      if (!isRetryable(e) || (e instanceof ApiError && e.status === 400) || attempt >= 5) throw e;
+      await sleep(backoffMs(attempt), signal);
+    }
+  }
 }
 
 export const isFinished = (a: Activity) => a.state === "done" || a.state === "error" || a.state === "conflict" || a.state === "cancelled";

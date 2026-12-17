@@ -1,6 +1,6 @@
 import { createServer, type IncomingMessage, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 
 /**
  * TEST-ONLY stand-in for DSM's Web API, implementing the documented request
@@ -79,6 +79,13 @@ export class FakeDsm {
   /** Like DSM's Recycle Bin: deletes move items to "/<share>/#recycle/<same path>". */
   recycleBin = false;
   uploads: { path: string; name: string; bytes: number; overwrite?: string; mtime?: string }[] = [];
+  /** Store the next N uploads with one byte flipped (to test verification). */
+  corruptUploads = 0;
+  /** Answer the next N uploads with a dropped connection after storing the file (lost reply). */
+  dropUploadReplies = 0;
+  /** Pretend this DSM has no SYNO.FileStation.MD5. */
+  noMd5 = false;
+  md5Requests = 0;
 
   async start(): Promise<void> {
     this.server = createServer((req, res) => void this.handle(req, res));
@@ -146,6 +153,7 @@ export class FakeDsm {
           "SYNO.FileStation.Search": fsApi,
           "SYNO.FileStation.DirSize": fsApi,
           "SYNO.FileStation.Upload": { path: "entry.cgi", minVersion: 1, maxVersion: 3 },
+          ...(this.noMd5 ? {} : { "SYNO.FileStation.MD5": fsApi }),
         },
       });
     }
@@ -216,6 +224,16 @@ export class FakeDsm {
         additional: { size: e.size ?? 0, type: e.isdir ? "" : e.name.split(".").pop()?.toUpperCase(), time: { mtime: 1700000000, crtime: 1690000000 }, perm: { acl: { read: true, write: true, del: true } } },
       }));
       return json({ success: true, data: { files, total: files.length, offset: 0 } });
+    }
+    if (api === "SYNO.FileStation.List" && method === "getinfo") {
+      const paths = JSON.parse(params.get("path") ?? "[]") as string[];
+      const files = paths.map((p) => {
+        const e = allowed(p) ? this.find(p) : undefined;
+        if (!e) return { path: p, name: baseOf(p), code: 408 };
+        return { name: e.name, path: p, isdir: e.isdir, additional: { size: e.size ?? 0, time: { mtime: 1700000000, crtime: 1690000000 } } };
+      });
+      if (paths.some((p) => !allowed(p))) return fail(407);
+      return json({ success: true, data: { files } });
     }
     const writable = (p: string) => allowed(p) && p.split("/")[1] !== "media";
     const J = <T,>(k: string, d: T): T => JSON.parse(params.get(k) ?? JSON.stringify(d)) as T;
@@ -343,6 +361,21 @@ export class FakeDsm {
       const all = t.results ?? [];
       return json({ success: true, data: { finished: true, total: all.length, offset, files: all.slice(offset, offset + limit) } });
     }
+    if (api === "SYNO.FileStation.MD5" && method === "start") {
+      const p = J<string>("file_path", "");
+      if (!allowed(p)) return fail(407);
+      const e = this.find(p);
+      if (!e || e.isdir) return fail(408);
+      this.md5Requests++;
+      const md5 = createHash("md5").update(Buffer.from(e.content ?? "", "latin1")).digest("hex");
+      return json({ success: true, data: { taskid: newTask({ results: [md5] }) } });
+    }
+    if (api === "SYNO.FileStation.MD5" && (method === "status" || method === "stop")) {
+      const t = ownTask();
+      if (!t) return fail(599);
+      if (method === "stop") return json({ success: true });
+      return json({ success: true, data: { finished: true, md5: t.results?.[0] } });
+    }
     if (api === "SYNO.FileStation.Upload" && method === "upload") {
       const dest = params.get("path") ?? "";
       if (!filePart) return fail(1802);
@@ -351,8 +384,17 @@ export class FakeDsm {
       const exists = this.find(`${dest}/${filePart.name}`);
       if (exists && params.get("overwrite") !== "true") return fail(1805);
       if (exists) this.remove(`${dest}/${filePart.name}`);
-      this.tree[dest]!.push({ name: filePart.name, isdir: false, size: filePart.data.length, content: filePart.data.toString("latin1") });
+      const data = Buffer.from(filePart.data);
+      if (this.corruptUploads > 0 && data.length) {
+        this.corruptUploads--;
+        data[0] = data[0]! ^ 0xff;
+      }
+      this.tree[dest]!.push({ name: filePart.name, isdir: false, size: data.length, content: data.toString("latin1") });
       this.uploads.push({ path: dest, name: filePart.name, bytes: filePart.data.length, overwrite: params.get("overwrite") ?? undefined, mtime: params.get("mtime") ?? undefined });
+      if (this.dropUploadReplies > 0) {
+        this.dropUploadReplies--;
+        return void res.destroy();
+      }
       return json({ success: true, data: {} });
     }
 

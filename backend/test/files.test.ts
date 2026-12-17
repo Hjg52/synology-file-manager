@@ -88,6 +88,38 @@ describe("File Station access", () => {
     expect(res.headers["x-internal-dsm"]).toBeUndefined();
   });
 
+  it("resumes downloads: ranges with validators, If-Range, and DSMs that ignore Range", async () => {
+    const url = withRef(h, alice, "/api/files/download?path=/media/clip.mp4");
+    const full = await h.app.inject({ method: "GET", url, ...authed(alice) });
+    expect(full.statusCode).toBe(200);
+    expect(full.headers["accept-ranges"]).toBe("bytes");
+    expect(full.headers["content-length"]).toBe("26");
+    const etag = String(full.headers.etag);
+    const lastModified = String(full.headers["last-modified"]);
+    expect(etag).toMatch(/^"[0-9a-z]+-[0-9a-z]+"$/);
+    expect(lastModified).toBe(new Date(1700000000 * 1000).toUTCString());
+
+    const part = await h.app.inject({ method: "GET", url, ...authed(alice), headers: { ...authed(alice).headers, range: "bytes=10-", "if-range": etag } });
+    expect(part.statusCode).toBe(206);
+    expect(part.headers["content-range"]).toBe("bytes 10-25/26");
+    expect(part.body).toBe("klmnopqrstuvwxyz");
+    // Validator by date works too.
+    const byDate = await h.app.inject({ method: "GET", url, ...authed(alice), headers: { ...authed(alice).headers, range: "bytes=0-2", "if-range": lastModified } });
+    expect(byDate.body).toBe("abc");
+    // The file changed since: send the whole thing rather than splice two versions.
+    const stale = await h.app.inject({ method: "GET", url, ...authed(alice), headers: { ...authed(alice).headers, range: "bytes=10-", "if-range": '"old"' } });
+    expect(stale.statusCode).toBe(200);
+    expect(stale.body).toBe("abcdefghijklmnopqrstuvwxyz");
+    // Past the end.
+    const beyond = await h.app.inject({ method: "GET", url, ...authed(alice), headers: { ...authed(alice).headers, range: "bytes=99-" } });
+    expect(beyond.statusCode).toBe(416);
+    // A DSM that ignores Range: we slice it ourselves.
+    h.dsm.honourRange = false;
+    const sliced = await h.app.inject({ method: "GET", url, ...authed(alice), headers: { ...authed(alice).headers, range: "bytes=3-5" } });
+    expect(sliced.statusCode).toBe(206);
+    expect(sliced.body).toBe("def");
+  });
+
   it("refuses to download a file DSM denies", async () => {
     const res = await h.app.inject({ method: "GET", url: withRef(h, bob, "/api/files/download?path=/docs/report.pdf"), ...authed(bob) });
     expect(res.statusCode).toBe(403);

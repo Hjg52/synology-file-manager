@@ -5,7 +5,7 @@ import type { Services } from "../app.js";
 import { AppError } from "../errors.js";
 import { favourites, recents } from "../db/schema.js";
 import { baseName, contentDisposition, DsmPath, FileName } from "../security/paths.js";
-import { CHUNK_MAX_BYTES } from "../ops/uploads.js";
+import { CHUNK_BODY_LIMIT } from "../ops/uploads.js";
 import { requireSession } from "./guard.js";
 import { pathFromRef, refFor, RefsQuery } from "../security/refs.js";
 import { recycleCopyOf } from "../locks/locks.js";
@@ -35,6 +35,12 @@ const UploadCreate = z.object({
   overwrite: z.boolean().default(false),
 });
 const ChunkQuery = z.object({ offset: z.coerce.number().int().min(0).max(2 ** 50) });
+const ChunkHeaders = z.object({
+  /** Decoded length of the chunk. Required when the body is compressed; defaults to Content-Length. */
+  "x-chunk-length": z.coerce.number().int().min(0).max(2 ** 50).optional(),
+  "x-chunk-sha256": z.string().regex(/^[A-Za-z0-9+/]{43}=$/, "Invalid chunk checksum.").optional(),
+  "content-encoding": z.enum(["gzip", "identity"]).optional(),
+});
 const FavBody = z.object({ path: DsmPath, isDir: z.boolean() });
 const FavRemove = z.object({ path: DsmPath });
 const RecentBody = z.object({ path: DsmPath });
@@ -55,7 +61,7 @@ export const opsRoutes =
     });
     // Upload chunks arrive as raw bytes; hand the stream straight to the
     // upload manager (it enforces the declared length) instead of buffering.
-    app.addContentTypeParser("application/octet-stream", { bodyLimit: CHUNK_MAX_BYTES }, (_req, payload, done) => done(null, payload));
+    app.addContentTypeParser("application/octet-stream", { bodyLimit: CHUNK_BODY_LIMIT }, (_req, payload, done) => done(null, payload));
 
     /** Audit a file operation. Paths in or at a locked folder are not written down. */
     const op = async (req: FastifyRequest, name: string, detail: string, paths: string[]) => {
@@ -242,8 +248,7 @@ export const opsRoutes =
       await guardPath(s, req, b.dest);
       const v = await vaultAt(s, req, b.dest);
       if (v && v.rel && !s.vaults!.find(v.idx, v.rel)?.dir) throw new AppError("NOT_FOUND", "That folder doesn't exist.");
-      const st = await s.uploads!.create(req.appSession!.id, req.appSession!.username, b);
-      return { ...st, chunkSize: 32 * 1024 * 1024 };
+      return s.uploads!.create(req.appSession!.id, req.appSession!.username, b);
     });
 
     app.put("/uploads/:id", async (req) => {
@@ -252,9 +257,14 @@ export const opsRoutes =
       if (!req.headers["content-type"]?.startsWith("application/octet-stream")) {
         throw new AppError("INVALID_REQUEST", "Upload chunks must be sent as application/octet-stream.");
       }
-      const length = Number(req.headers["content-length"]);
-      if (!Number.isSafeInteger(length)) throw new AppError("INVALID_REQUEST", "Content-Length is required.");
-      return s.uploads!.writeChunk(id, req.appSession!.id, offset, length, req.body as NodeJS.ReadableStream as never);
+      const h = ChunkHeaders.parse(req.headers);
+      const gzip = h["content-encoding"] === "gzip";
+      const wire = Number(req.headers["content-length"]);
+      if (!Number.isSafeInteger(wire)) throw new AppError("INVALID_REQUEST", "Content-Length is required.");
+      const length = h["x-chunk-length"] ?? (gzip ? NaN : wire);
+      if (!Number.isSafeInteger(length)) throw new AppError("INVALID_REQUEST", "X-Chunk-Length is required for compressed chunks.");
+      const sha256 = h["x-chunk-sha256"] ? Buffer.from(h["x-chunk-sha256"], "base64") : undefined;
+      return s.uploads!.writeChunk(id, req.appSession!.id, { offset, length, sha256, gzip }, req.body as NodeJS.ReadableStream as never);
     });
 
     app.post("/uploads/:id/complete", async (req) => {

@@ -26,6 +26,7 @@ All settings are environment variables (see `.env.example`). Missing required va
 | `UPLOAD_MAX_BYTES` | `21474836480` (20 GiB) | Largest single upload. |
 | `UPLOAD_STAGING_DIR` | `$DATA_DIR/uploads` | Where upload chunks are staged before going to DSM. Needs free space at least the size of the file plus 512 MB. |
 | `UPLOAD_PUSH_TIMEOUT_MINUTES` | `120` | Max time to push one staged file to DSM. |
+| `UPLOAD_VERIFY` | `md5` | How each upload is checked once it's on the NAS. `md5`: DSM computes the stored file's MD5 and it must equal the MD5 of what the browser sent (falls back to `size` if DSM can't). `size`: compare sizes only (faster on very large files). `off`: no check. Chunk SHA-256 checks on the way in always apply. |
 | `DATA_DIR` | `/data` in Docker | SQLite location, and the folder-lock key. |
 | `FOLDER_LOCK_KEY_FILE` | `$DATA_DIR/folder-locks.key` | Key that encrypts folder-lock records (created on first start, mode 600). Keep it with the database: without it, locked folders can't be listed (see below). |
 | `LOG_LEVEL` | `info` | pino level. |

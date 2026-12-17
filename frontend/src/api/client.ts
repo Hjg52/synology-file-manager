@@ -230,7 +230,7 @@ export const endpoints = {
   recents: () => api<{ items: FileItem[] }>("/api/files/recents"),
   addRecent: (path: string, modifiedAt?: number) => api<{ ok: true }>("/api/files/recents", { method: "POST", body: { path, ...(modifiedAt ? { modifiedAt } : {}) } }),
   uploadCreate: (body: { dest: string; name: string; size: number; mtime?: number; overwrite: boolean }) =>
-    api<UploadStatus & { chunkSize: number }>("/api/files/uploads", { method: "POST", body }),
+    api<UploadStatus>("/api/files/uploads", { method: "POST", body }),
   uploadComplete: (id: string) => api<UploadStatus>(`/api/files/uploads/${encodeURIComponent(id)}/complete`, { method: "POST", body: {} }),
   uploadStatus: (id: string) => api<UploadStatus>(`/api/files/uploads/${encodeURIComponent(id)}`),
   uploadAbort: (id: string) => api<{ aborted: boolean }>(`/api/files/uploads/${encodeURIComponent(id)}`, { method: "DELETE" }),
@@ -289,22 +289,42 @@ export interface UploadStatus {
   dest: string;
   size: number;
   received: number;
-  state: "receiving" | "pushing" | "done" | "error";
+  /** Bytes streamed on to the NAS so far (while pushing). */
+  pushed: number;
+  state: "receiving" | "pushing" | "verifying" | "done" | "error";
+  /** Every chunk is this size except the last. */
+  chunkSize: number;
+  /** Chunks the server already has (when resuming). */
+  doneChunks?: number[];
+  verified?: "md5" | "size" | "none";
   error?: { code: ErrorCode; message: string };
+}
+
+export interface ChunkBody {
+  data: Blob | ArrayBuffer | Uint8Array<ArrayBuffer>;
+  /** Decoded length (differs from the body's when gzip-compressed). */
+  length: number;
+  /** Base64 SHA-256 of the decoded bytes, checked by the server. */
+  sha256?: string;
+  gzip?: boolean;
 }
 
 /**
  * Send one upload chunk with progress events (fetch has no upload progress).
  * Resolves with the server's view of the upload; rejects with ApiError.
  */
-export function putChunk(id: string, offset: number, blob: Blob, onProgress: (loaded: number) => void, signal: AbortSignal): Promise<UploadStatus> {
+export function putChunk(id: string, offset: number, chunk: ChunkBody, onProgress: (loaded: number, total: number) => void, signal: AbortSignal): Promise<UploadStatus> {
   return new Promise((resolve, reject) => {
+    if (signal.aborted) return reject(new DOMException("Aborted", "AbortError"));
     const xhr = new XMLHttpRequest();
     xhr.open("PUT", `/api/files/uploads/${encodeURIComponent(id)}?offset=${offset}`);
     xhr.withCredentials = true;
     xhr.setRequestHeader("content-type", "application/octet-stream");
     xhr.setRequestHeader("x-csrf-token", getCsrfToken());
-    xhr.upload.onprogress = (e) => onProgress(e.loaded);
+    xhr.setRequestHeader("x-chunk-length", String(chunk.length));
+    if (chunk.sha256) xhr.setRequestHeader("x-chunk-sha256", chunk.sha256);
+    if (chunk.gzip) xhr.setRequestHeader("content-encoding", "gzip");
+    xhr.upload.onprogress = (e) => onProgress(e.loaded, e.total);
     const abort = () => xhr.abort();
     signal.addEventListener("abort", abort, { once: true });
     xhr.onload = () => {
@@ -321,6 +341,6 @@ export function putChunk(id: string, offset: number, blob: Blob, onProgress: (lo
       reject(new ApiError("NETWORK", "The connection dropped during the upload.", 0));
     };
     xhr.onabort = () => reject(new DOMException("Aborted", "AbortError"));
-    xhr.send(blob);
+    xhr.send(chunk.data);
   });
 }

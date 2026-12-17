@@ -47,12 +47,16 @@ function Row({ a, onDismiss }: { a: Activity; onDismiss: () => void }) {
     a.state === "queued"
       ? "Waiting"
       : a.state === "running"
-        ? a.progress !== null
-          ? `${Math.round(a.progress * 100)}%`
-          : "Working…"
+        ? a.transfer
+          ? a.transfer
+          : a.progress !== null
+            ? `${Math.round(a.progress * 100)}%`
+            : "Working…"
         : a.state === "saving"
-          ? "Saving to NAS…"
-          : a.state === "done"
+          ? `Saving to NAS…${a.progress ? ` ${Math.round(a.progress * 100)}%` : ""}`
+          : a.state === "verifying"
+            ? "Checking the copy on the NAS…"
+            : a.state === "done"
             ? "Done"
             : a.state === "cancelled"
               ? "Cancelled"
@@ -62,7 +66,7 @@ function Row({ a, onDismiss }: { a: Activity; onDismiss: () => void }) {
     <li className="border-b border-line px-4 py-2.5 last:border-b-0">
       <div className="flex items-center gap-3">
         <span className={`inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg ${bad ? "bg-danger-soft text-danger" : "bg-surface-2 text-ink-2"}`}>
-          {a.state === "done" ? <Check size={15} /> : bad ? <AlertCircle size={15} /> : a.state === "saving" ? <Loader2 size={15} className="animate-spin" /> : <Icon size={15} />}
+          {a.state === "done" ? <Check size={15} /> : bad ? <AlertCircle size={15} /> : a.state === "saving" || a.state === "verifying" ? <Loader2 size={15} className="animate-spin" /> : <Icon size={15} />}
         </span>
         <div className="min-w-0 flex-1">
           <p className="truncate text-[13px] text-ink" title={a.title}>
@@ -70,7 +74,7 @@ function Row({ a, onDismiss }: { a: Activity; onDismiss: () => void }) {
           </p>
           <p className={`truncate text-xs ${bad ? "text-danger" : "text-ink-3"}`} title={a.detail}>
             {status}
-            {a.detail && !bad && a.state !== "done" ? `, ${a.detail}` : ""}
+            {a.detail && !bad && a.state !== "done" && !a.transfer ? `, ${a.detail}` : ""}
           </p>
         </div>
         {a.retry && (
@@ -90,7 +94,7 @@ function Row({ a, onDismiss }: { a: Activity; onDismiss: () => void }) {
           )
         )}
       </div>
-      {(a.state === "running" || a.state === "queued") && (
+      {(a.state === "running" || a.state === "queued" || (a.state === "saving" && a.progress !== null)) && (
         <div className="mt-2 h-1 overflow-hidden rounded-full bg-surface-2" role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={a.progress !== null ? Math.round(a.progress * 100) : undefined} aria-label={a.title}>
           <div className={`h-full rounded-full bg-accent transition-[width] ${a.progress === null ? "skeleton w-full" : ""}`} style={a.progress !== null ? { width: `${a.progress * 100}%` } : undefined} />
         </div>
