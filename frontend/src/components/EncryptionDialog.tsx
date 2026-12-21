@@ -4,7 +4,7 @@ import { ShieldAlert, ShieldCheck } from "lucide-react";
 import { ApiError, endpoints, type FileItem, type LockStatus, type VaultJob } from "../api/client";
 import { formatBytes } from "../lib/format";
 import { Modal } from "./Dialogs";
-import { Button, Input } from "./ui";
+import { Button, Input, LoadError, SkeletonRows } from "./ui";
 
 /**
  * Encrypt a locked folder on the NAS (two steps), follow progress, finish,
@@ -63,7 +63,8 @@ export function EncryptionDialog({ item, onChanged, onClose }: { item: FileItem;
   return (
     <Modal title={`Encryption: ${item.name}`} onClose={onClose} wide>
       <div className="space-y-4 pb-4 text-[13px] text-ink-2">
-        {q.isLoading && <p>Loading…</p>}
+        {q.isLoading && <SkeletonRows rows={2} />}
+        {q.isError && !st && <LoadError what="the encryption status" onRetry={() => void q.refetch()} />}
         {st && <Summary st={st} />}
         {st?.job && (running || st.job.error) && <Progress job={st.job} />}
         {running && <p>This runs on the NAS: you can close this page or turn the computer off and it carries on. "Sign out everywhere", the panic button or restarting the app stop it; then open this again and press Resume to carry on where it stopped.</p>}
@@ -116,7 +117,7 @@ export function EncryptionDialog({ item, onChanged, onClose }: { item: FileItem;
                 <li>Keep a copy of <code>scripts/decrypt-vault.mjs</code>: with it and the password you can decrypt the folder without this app.</li>
               </ul>
             </div>
-            <label className="flex items-start gap-2 text-ink">
+            <label className="flex items-start gap-2 text-ink pointer-coarse:py-2">
               <input type="checkbox" checked={ack} onChange={(e) => setAck(e.target.checked)} className="mt-0.5 accent-[var(--accent)]" />
               I understand that a forgotten password means these files can't be recovered.
             </label>

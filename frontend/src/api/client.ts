@@ -9,7 +9,7 @@ export type ErrorCode =
   | "INVALID_CREDENTIALS" | "OTP_REQUIRED" | "OTP_INVALID" | "OTP_ENFORCED"
   | "ACCOUNT_DISABLED" | "PASSWORD_EXPIRED" | "IP_BLOCKED" | "TOO_MANY_ATTEMPTS"
   | "UNAUTHENTICATED" | "SESSION_EXPIRED" | "FORBIDDEN" | "CSRF_FAILED" | "ACCESS_DENIED_EDGE" | "EDGE_UNAVAILABLE"
-  | "NOT_FOUND" | "INVALID_REQUEST" | "INVALID_PATH" | "CONFLICT" | "LOCKED" | "BUSY" | "INTERNAL" | "NETWORK";
+  | "NOT_FOUND" | "INVALID_REQUEST" | "INVALID_PATH" | "CONFLICT" | "EXISTS" | "EXISTS_FOLDER" | "LOCKED" | "BUSY" | "INTERNAL" | "NETWORK";
 
 export class ApiError extends Error {
   constructor(public code: ErrorCode, message: string, public status: number) {
@@ -240,6 +240,9 @@ export const endpoints = {
   removeFavourite: (path: string) => api<{ ok: true }>("/api/files/favourites/remove", { method: "POST", body: { path } }),
   recents: () => api<{ items: FileItem[] }>("/api/files/recents"),
   addRecent: (path: string, modifiedAt?: number) => api<{ ok: true }>("/api/files/recents", { method: "POST", body: { path, ...(modifiedAt ? { modifiedAt } : {}) } }),
+  /** What already has each name in `dest`, in the order given. */
+  uploadCheck: (body: { dest: string; names: string[] }, signal?: AbortSignal) =>
+    api<{ existing: ("file" | "folder" | null)[] }>("/api/files/uploads/check", { method: "POST", body, signal }),
   uploadCreate: (body: { dest: string; name: string; size: number; mtime?: number; overwrite: boolean }) =>
     api<UploadStatus>("/api/files/uploads", { method: "POST", body }),
   uploadComplete: (id: string) => api<UploadStatus>(`/api/files/uploads/${encodeURIComponent(id)}/complete`, { method: "POST", body: {} }),

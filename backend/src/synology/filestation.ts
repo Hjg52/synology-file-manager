@@ -324,6 +324,12 @@ export class FileStation {
     return out;
   }
 
+  /** Which of these items exist, as far as this user can see. Missing and hidden ones are left out. */
+  async getInfos(session: DsmSession, paths: string[]): Promise<FileItem[]> {
+    const d = await this.dsm.call<{ files?: (DsmFile & { code?: number })[] }>("SYNO.FileStation.List", "getinfo", { path: j(paths) }, session);
+    return (d.files ?? []).filter((f) => !f.code).map(normalise);
+  }
+
   /** Start DSM computing a file's MD5 on the NAS (SYNO.FileStation.MD5). */
   async md5Start(session: DsmSession, path: string): Promise<string> {
     const d = await this.dsm.call<{ taskid: string }>("SYNO.FileStation.MD5", "start", { file_path: j(path) }, session);

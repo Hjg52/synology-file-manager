@@ -5,7 +5,7 @@ import { AppError } from "../errors.js";
 
 /**
  * Recently deleted: restoring from, and clearing out, DSM's Recycle Bin
- * (TD-039). Everything here runs with the caller's own DSM session.
+ * (TD-041). Everything here runs with the caller's own DSM session.
  */
 
 const PAGE = 1000;
@@ -46,19 +46,19 @@ export type RestoreResult =
   | { path: string; status: "restored" | "renamed"; to: string }
   | { path: string; status: "failed"; message: string };
 
-/** "a.txt" -> "a (restored).txt", then "a (restored 2).txt", … */
+/** "a.txt" -> "a-1.txt", then "a-2.txt", … as for uploads added next to a file with the same name. */
 export function restoredName(name: string, n: number, isDir: boolean): string {
   const dot = isDir ? -1 : name.lastIndexOf(".");
   const stem = dot > 0 ? name.slice(0, dot) : name;
   const ext = dot > 0 ? name.slice(dot) : "";
-  const tag = n === 1 ? " (restored)" : ` (restored ${n})`;
+  const tag = `-${n}`;
   return stem.slice(0, 255 - tag.length - ext.length) + tag + ext;
 }
 
 /**
  * Moves items from the Recycle Bin back to where they were deleted from.
  * Missing folders are made again. Nothing is ever overwritten: a file whose
- * name is taken comes back as "name (restored)", and a folder that exists
+ * name is taken comes back as "name-1", and a folder that exists
  * again gets its deleted contents merged back in, by the same rules.
  */
 export class Restorer {

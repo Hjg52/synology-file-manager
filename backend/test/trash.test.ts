@@ -55,11 +55,11 @@ describe("recently deleted", () => {
 
     it("never overwrites: a taken name comes back as a copy", async () => {
       await del("/docs/report.pdf");
-      h.dsm.tree["/docs"]!.push({ name: "report.pdf", isdir: false, size: 3, content: "new" }, { name: "report (restored).pdf", isdir: false, size: 3, content: "old" });
-      expect(await restore("/docs/#recycle/report.pdf")).toMatchObject([{ status: "renamed", to: "/docs/report (restored 2).pdf" }]);
+      h.dsm.tree["/docs"]!.push({ name: "report.pdf", isdir: false, size: 3, content: "new" }, { name: "report-1.pdf", isdir: false, size: 3, content: "old" });
+      expect(await restore("/docs/#recycle/report.pdf")).toMatchObject([{ status: "renamed", to: "/docs/report-2.pdf" }]);
       expect(h.dsm.find("/docs/report.pdf")?.content).toBe("new");
-      expect(h.dsm.find("/docs/report (restored).pdf")?.content).toBe("old");
-      expect(h.dsm.find("/docs/report (restored 2).pdf")?.content).toBe("%PDF");
+      expect(h.dsm.find("/docs/report-1.pdf")?.content).toBe("old");
+      expect(h.dsm.find("/docs/report-2.pdf")?.content).toBe("%PDF");
     });
 
     it("merges a folder that exists again, keeping what's there", async () => {
@@ -67,7 +67,7 @@ describe("recently deleted", () => {
       await del("/home/Notes/a.md", "/home/Notes/b.md");
       h.dsm.tree["/home/Notes"]!.push({ name: "a.md", isdir: false, size: 1, content: "newer" });
       expect(await restore("/home/#recycle/Notes")).toMatchObject([{ status: "renamed", to: "/home/Notes" }]);
-      expect(h.dsm.tree["/home/Notes"]!.map((e) => [e.name, e.content]).sort()).toEqual([["a (restored).md", "# a"], ["a.md", "newer"], ["b.md", "b"]]);
+      expect(h.dsm.tree["/home/Notes"]!.map((e) => [e.name, e.content]).sort()).toEqual([["a-1.md", "# a"], ["a.md", "newer"], ["b.md", "b"]]);
       expect(h.dsm.find("/home/#recycle/Notes")).toBeUndefined();
     });
 
@@ -100,8 +100,8 @@ describe("recently deleted", () => {
     });
 
     it("keeps names within 255 characters", () => {
-      expect(restoredName("a.tar", 1, false)).toBe("a (restored).tar");
-      expect(restoredName("v1.2", 1, true)).toBe("v1.2 (restored)");
+      expect(restoredName("a.tar", 1, false)).toBe("a-1.tar");
+      expect(restoredName("v1.2", 1, true)).toBe("v1.2-1");
       expect(restoredName("x".repeat(251) + ".txt", 2, false)).toHaveLength(255);
     });
   });

@@ -12,7 +12,7 @@ import { requireSession } from "./guard.js";
 import { guardTree, vaultAt } from "./locks.js";
 
 /**
- * Recently deleted (TD-039): restore, and an optional timer that empties old
+ * Recently deleted (TD-041): restore, and an optional timer that empties old
  * items. The app keeps no NAS credentials, so the timer only runs while its
  * owner is signed in: the browser asks once per page load, at most one run a
  * day does anything, and it uses that person's own DSM session.

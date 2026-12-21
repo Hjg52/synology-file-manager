@@ -4,7 +4,7 @@ import { Download, FolderOpen, Gauge, HardDrive, Search } from "lucide-react";
 import { endpoints, isLocked, type FileItem } from "../api/client";
 import { formatBytes } from "../lib/format";
 import { Modal } from "./Dialogs";
-import { Button } from "./ui";
+import { Button, LoadError } from "./ui";
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
@@ -44,7 +44,7 @@ export function StorageDialog({ onClose, onShowFolder }: { onClose: () => void; 
             <HardDrive size={15} /> Space on the NAS
           </h3>
           {vols.isLoading && <div className="skeleton h-10" />}
-          {vols.isError && <p className="text-danger">Couldn't read the free space.</p>}
+          {vols.isError && <LoadError what="the free space" onRetry={() => void vols.refetch()} />}
           {vols.data?.volumes.map((v, i) => {
             const used = v.total - v.free;
             const pct = v.total ? Math.round((used / v.total) * 100) : 0;
@@ -57,7 +57,7 @@ export function StorageDialog({ onClose, onShowFolder }: { onClose: () => void; 
                   </span>
                 </div>
                 <div className="h-2.5 overflow-hidden rounded-full bg-surface-2" role="meter" aria-valuemin={0} aria-valuemax={100} aria-valuenow={pct} aria-label={`${pct}% used`}>
-                  <div className={`h-full rounded-full ${pct >= 90 ? "bg-danger" : "bg-accent"}`} style={{ width: `${pct}%` }} />
+                  <div className={`reveal-right h-full rounded-full ${pct >= 90 ? "bg-danger" : "bg-accent"}`} style={{ width: `${pct}%` }} />
                 </div>
               </div>
             );
@@ -67,7 +67,7 @@ export function StorageDialog({ onClose, onShowFolder }: { onClose: () => void; 
         {open.length > 0 && (
           <label className="flex items-center gap-2 text-ink-2">
             Shared folder
-            <select className="h-8 flex-1 rounded-lg border border-line bg-surface px-2 text-ink" value={share} onChange={(e) => setShare(e.target.value)}>
+            <select className="h-8 pointer-coarse:h-11 flex-1 rounded-lg border border-line bg-surface px-2 text-ink" value={share} onChange={(e) => setShare(e.target.value)}>
               {open.map((s) => (
                 <option key={s.path} value={s.path}>
                   {s.name}
@@ -135,13 +135,13 @@ function FolderSizes({ share, onShowFolder }: { share: string; onShowFolder: (pa
       <ul className="space-y-1.5">
         {rows?.map((r) => (
           <li key={r.item.path}>
-            <button className="w-full rounded-md px-1 py-0.5 text-left hover:bg-surface-2" onClick={() => onShowFolder(r.item.path)}>
+            <button className="w-full rounded-md px-1 py-0.5 text-left pointer-coarse:py-2 hover:bg-surface-2" onClick={() => onShowFolder(r.item.path)}>
               <div className="flex justify-between gap-2">
                 <span className="truncate">{r.item.name}</span>
                 <span className="tabular shrink-0 text-ink-2">{r.failed ? "Couldn't measure" : r.size === undefined ? (running ? "…" : "") : formatBytes(r.size)}</span>
               </div>
               <div className="mt-0.5 h-1.5 overflow-hidden rounded-full bg-surface-2">
-                <div className="h-full rounded-full bg-accent/70" style={{ width: `${((r.size ?? 0) / max) * 100}%` }} />
+                <div className="h-full rounded-full bg-accent/70 transition-[width] duration-300" style={{ width: `${((r.size ?? 0) / max) * 100}%` }} />
               </div>
             </button>
           </li>
@@ -186,7 +186,7 @@ function BigFiles({ share, onShowFolder }: { share: string; onShowFolder: (path:
           <Search size={15} /> Biggest files
         </h3>
         <div className="flex items-center gap-2">
-          <select className="h-8 rounded-lg border border-line bg-surface px-2 text-ink" value={minMb} onChange={(e) => setMinMb(Number(e.target.value))} aria-label="Smallest size to list">
+          <select className="h-8 pointer-coarse:h-11 rounded-lg border border-line bg-surface px-2 text-ink" value={minMb} onChange={(e) => setMinMb(Number(e.target.value))} aria-label="Smallest size to list">
             {[50, 100, 500, 1024, 4096].map((n) => (
               <option key={n} value={n}>
                 over {n >= 1024 ? `${n / 1024} GB` : `${n} MB`}
@@ -207,10 +207,10 @@ function BigFiles({ share, onShowFolder }: { share: string; onShowFolder: (path:
               <p className="truncate">{f.name}</p>
               <p className="tabular text-xs text-ink-3">{formatBytes(f.size)}</p>
             </div>
-            <button className="rounded-md p-1.5 text-ink-2 hover:bg-surface-2 hover:text-ink" onClick={() => onShowFolder(parent(f.path))} aria-label={`Show ${f.name} in its folder`} title="Show in folder">
+            <button className="press inline-flex items-center justify-center rounded-md p-1.5 text-ink-2 pointer-coarse:h-11 pointer-coarse:w-11 hover:bg-surface-2 hover:text-ink" onClick={() => onShowFolder(parent(f.path))} aria-label={`Show ${f.name} in its folder`} title="Show in folder">
               <FolderOpen size={15} />
             </button>
-            <a className="rounded-md p-1.5 text-ink-2 hover:bg-surface-2 hover:text-ink" href={endpoints.downloadUrl(f.ref)} aria-label={`Download ${f.name}`} title="Download">
+            <a className="press inline-flex items-center justify-center rounded-md p-1.5 text-ink-2 pointer-coarse:h-11 pointer-coarse:w-11 hover:bg-surface-2 hover:text-ink" href={endpoints.downloadUrl(f.ref)} aria-label={`Download ${f.name}`} title="Download">
               <Download size={15} />
             </a>
           </li>
