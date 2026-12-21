@@ -75,7 +75,7 @@ export function BrowserPage() {
   const fileInput = useRef<HTMLInputElement>(null);
 
   useEffect(() => localStorage.setItem("view", view), [view]);
-  // The Recently deleted timer, if it's on, runs at most once a day while signed in (TD-041).
+  // The Recently deleted timer, if it's on, runs at most once a day while signed in (TD-043).
   useEffect(() => void endpoints.trashAuto().catch(() => undefined), []);
   useEffect(() => {
     setFilter("");
