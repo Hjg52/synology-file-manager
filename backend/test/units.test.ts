@@ -6,6 +6,7 @@ import { SessionCrypto } from "../src/sessions/crypto.js";
 import { LoginThrottle } from "../src/security/throttle.js";
 import { mapAuthError, mapFileStationError } from "../src/synology/errors.js";
 import { authed, login, makeHarness } from "./helpers.js";
+import { pushWeight, WeightedGate } from "../src/ops/uploads.js";
 
 describe("path validation", () => {
   it.each([
@@ -248,5 +249,31 @@ describe("system status and security headers", () => {
     } finally {
       await h.close();
     }
+  });
+});
+
+describe("upload push gate", () => {
+  it("saves up to four small files at once but only two large ones, in order", async () => {
+    const gate = new WeightedGate(4);
+    let running = 0;
+    let peak = 0;
+    const order: string[] = [];
+    const job = (name: string, size: number) =>
+      gate.run(pushWeight(size), async () => {
+        running++;
+        peak = Math.max(peak, running);
+        await new Promise((r) => setTimeout(r, 5));
+        order.push(name);
+        running--;
+      });
+    await Promise.all(["a", "b", "c", "d", "e", "f"].map((n) => job(n, 1024)));
+    expect(peak).toBe(4);
+    peak = 0;
+    await Promise.all(["A", "B", "C"].map((n) => job(n, 500 * 1024 * 1024)));
+    expect(peak).toBe(2);
+    // A large file waiting isn't overtaken by small ones queued after it.
+    order.length = 0;
+    await Promise.all([job("s1", 1), job("s2", 1), job("s3", 1), job("L", 2 ** 30), job("s4", 1)]);
+    expect(order.indexOf("L")).toBeLessThan(order.indexOf("s4"));
   });
 });

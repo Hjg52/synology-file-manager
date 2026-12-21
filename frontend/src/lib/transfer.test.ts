@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { ApiError } from "../api/client";
-import { backoffMs, chunksToSend, formatEta, isCompressible, isRetryable, prepareChunk, RateMeter } from "./transfer";
+import { backoffMs, chunksToSend, Gate, MAX_FILES_AT_ONCE, mayStartFile, formatEta, isCompressible, isRetryable, prepareChunk, RateMeter } from "./transfer";
 
 describe("upload transfer helpers", () => {
   it("plans only the chunks the server doesn't have", () => {
@@ -60,5 +60,49 @@ describe("upload transfer helpers", () => {
     expect(formatEta(600_000_000, 10_000_000)).toBe("1 min left");
     expect(formatEta(5, 10)).toBe("a few seconds left");
     expect(formatEta(100, 0)).toBe("");
+  });
+
+  it("lets only so many through a gate, in order, and skips callers that gave up", async () => {
+    const gate = new Gate(2);
+    const order: string[] = [];
+    await gate.acquire();
+    await gate.acquire();
+    expect(gate.inUse).toBe(2);
+    const ctl = new AbortController();
+    const c = gate.acquire().then(() => order.push("c"));
+    const d = gate.acquire(ctl.signal).then(
+      () => order.push("d"),
+      (e: Error) => order.push(e.name),
+    );
+    const e = gate.acquire().then(() => order.push("e"));
+    ctl.abort();
+    await d;
+    gate.release();
+    gate.release();
+    await Promise.all([c, e]);
+    expect(order).toEqual(["AbortError", "c", "e"]);
+    expect(gate.inUse).toBe(2);
+    gate.release();
+    gate.release();
+    expect(gate.inUse).toBe(0);
+    await expect(gate.run(async () => 7)).resolves.toBe(7);
+    expect(gate.inUse).toBe(0);
+  });
+
+  it("sends more small files at once than large ones", () => {
+    const MB = 1024 * 1024;
+    // Large files: two at a time.
+    expect(mayStartFile([], 2000 * MB)).toBe(true);
+    expect(mayStartFile([2000 * MB], 2000 * MB)).toBe(true);
+    expect(mayStartFile([2000 * MB, 2000 * MB], 2000 * MB)).toBe(false);
+    expect(mayStartFile([2000 * MB, 2000 * MB], 1 * MB)).toBe(false);
+    // Photos: many at once, up to the cap.
+    const photos = (n: number) => Array.from({ length: n }, () => 3 * MB);
+    expect(mayStartFile(photos(5), 3 * MB)).toBe(true);
+    expect(mayStartFile(photos(MAX_FILES_AT_ONCE - 1), 3 * MB)).toBe(true);
+    expect(mayStartFile(photos(MAX_FILES_AT_ONCE), 1)).toBe(false);
+    // Mid-sized: in between.
+    expect(mayStartFile([30 * MB, 30 * MB], 30 * MB)).toBe(true);
+    expect(mayStartFile([30 * MB, 30 * MB, 30 * MB], 30 * MB)).toBe(false);
   });
 });
