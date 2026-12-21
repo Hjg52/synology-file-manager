@@ -1,11 +1,14 @@
-import { Component, lazy, Suspense, useCallback, useEffect, useRef, useState, type ComponentType, type ReactNode } from "react";
-import { ChevronLeft, ChevronRight, Download, Loader2, Pause, Play, Repeat, WrapText, X } from "lucide-react";
+import { Component, lazy, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState, type ComponentType, type ReactNode } from "react";
+import { ChevronLeft, ChevronRight, Download, Loader2, Pause, Pencil, Play, Repeat, VolumeX, WrapText, X, ZoomOut } from "lucide-react";
 import { endpoints, type FileItem } from "../api/client";
 import { ext, mediaKind, type MediaKind } from "../lib/media";
 import { AudioPlayer } from "./AudioPlayer";
 import type { DocProps } from "./docs/shared";
 import { pulse, rubberBand } from "../lib/motion";
 import { IconSwap } from "./motion";
+import { attachZoom, type Zoom } from "../lib/zoom";
+import { keepScreenOn } from "../lib/wakeLock";
+import { canEdit } from "../lib/textFile";
 
 const SLIDE_MS = 5000;
 const TEXT_MAX = 512 * 1024;
@@ -27,14 +30,17 @@ const DOC_VIEWS: Partial<Record<MediaKind, ComponentType<DocProps>>> = {
  * - Previous/next (arrows, swipe) wrap around the folder.
  * - Loop repeats the current video or song.
  * - Slideshow advances through every picture and video, looping back to the start.
+ * - `show`: a slideshow of just the items picked in the list. It starts by
+ *   itself, and Loop then means the whole slideshow, not one video.
+ * - Pictures and videos can be pinch-zoomed; the page around them can't (lib/zoom.ts).
  * - Songs play one after another (the folder's audio files are the playlist).
  * Media streams from the NAS through /api/files/stream (seekable), never
  * downloaded in full first.
  */
-export function Viewer({ items, startPath, onClose }: { items: FileItem[]; startPath: string; onClose: () => void }) {
+export function Viewer({ items, startPath, show, onClose, onEdit }: { items: FileItem[]; startPath: string; show?: { loop: boolean }; onClose: () => void; onEdit?: (item: FileItem) => void }) {
   const [index, setIndex] = useState(() => Math.max(0, items.findIndex((i) => i.path === startPath)));
-  const [loop, setLoop] = useState(() => localStorage.getItem("viewer.loop") === "1");
-  const [slideshow, setSlideshow] = useState(false);
+  const [loop, setLoop] = useState(() => (show ? show.loop : localStorage.getItem("viewer.loop") === "1"));
+  const [slideshow, setSlideshow] = useState(Boolean(show));
   const [loading, setLoading] = useState(true);
   /** Why it can't be shown; an empty string when there is nothing specific to say. */
   const [failure, setFailure] = useState<string | null>(null);
@@ -47,12 +53,25 @@ export function Viewer({ items, startPath, onClose }: { items: FileItem[]; start
   const stage = useRef<HTMLDivElement>(null);
   /** Which way the last step went, so the next picture is revealed from that side. */
   const [from, setFrom] = useState<"left" | "right" | "center">("center");
+  const imgRef = useRef<HTMLImageElement>(null);
+  const videoRef = useRef<HTMLVideoElement>(null);
+  const zoom = useRef<Zoom | null>(null);
+  const [scale, setScale] = useState(1);
+  const [playing, setPlaying] = useState(false);
+  /** The browser refused to start a video with sound, so it plays without. */
+  const [silenced, setSilenced] = useState(false);
 
   const item = items[index]!;
   const kind = mediaKind(item.name, item.isDir);
   const count = items.length;
+  const isPicture = kind === "image" || kind === "image-thumb";
+  const isShow = Boolean(show);
+  const hasVideo = items.some((i) => mediaKind(i.name, i.isDir) === "video");
+  const zoomed = scale > 1;
 
-  useEffect(() => localStorage.setItem("viewer.loop", loop ? "1" : "0"), [loop]);
+  useEffect(() => {
+    if (!isShow) localStorage.setItem("viewer.loop", loop ? "1" : "0");
+  }, [loop, isShow]);
   useEffect(() => {
     setLoading(true);
     setFailure(null);
@@ -69,9 +88,8 @@ export function Viewer({ items, startPath, onClose }: { items: FileItem[]; start
   // The picture follows the finger, so a swipe responds before it is finished.
   // With nothing to swipe to it stretches like a rubber band instead. Styles
   // are set directly: a re-render per touch event would drop frames on phones.
-  const picture = kind === "image" || kind === "image-thumb";
   const drag = (dx: number) => {
-    if (picture && stage.current) {
+    if (isPicture && stage.current) {
       stage.current.style.transition = "none";
       stage.current.style.translate = `${count > 1 ? dx : rubberBand(dx, stage.current.clientWidth / 2)}px 0`;
     }
@@ -82,12 +100,80 @@ export function Viewer({ items, startPath, onClose }: { items: FileItem[]; start
     stage.current.style.translate = "";
   };
 
-  // Slideshow timer for pictures; videos advance when they end. Documents never auto-advance.
+  /** Next slide. A picked slideshow without Loop stops on its last item. */
+  const advance = useCallback(() => {
+    if (isShow && !loop && index === count - 1) setSlideshow(false);
+    else if (count > 1) go(1);
+  }, [isShow, loop, index, count, go]);
+
+  // Slideshow timer for pictures; videos advance when they end. Documents never
+  // auto-advance. A picture being looked at closely stays until it is zoomed
+  // back out, and a file that can't be shown is passed over, not waited on.
   useEffect(() => {
-    if (!slideshow || count < 2 || (kind !== "image" && kind !== "image-thumb") || loading) return;
-    const t = setTimeout(() => go(1), SLIDE_MS);
+    if (!slideshow || count < 2 || !(failed || (isPicture && !loading && !zoomed))) return;
+    const t = setTimeout(advance, SLIDE_MS);
     return () => clearTimeout(t);
-  }, [slideshow, index, kind, loading, go, count]);
+  }, [slideshow, isPicture, loading, failed, zoomed, advance, count]);
+
+  const toggleSlideshow = useCallback(() => {
+    unlockSound(videoRef.current);
+    if (!slideshow) {
+      const v = kind === "video" ? videoRef.current : null;
+      // Play again after the end starts from the first item.
+      if (isShow && !loop && index === count - 1 && (!v || v.ended)) setIndex(0);
+      // A video that ended or is paused would otherwise never move on.
+      else if (v?.ended) go(1);
+      else if (v?.paused) togglePlay(v);
+    }
+    setSlideshow(!slideshow);
+  }, [slideshow, isShow, loop, index, count, kind, go]);
+
+  useEffect(() => (slideshow ? keepScreenOn() : undefined), [slideshow]);
+
+  // Runs inside the tap that opened the viewer (see unlockSound).
+  useLayoutEffect(() => unlockSound(videoRef.current), []);
+
+  // One player is reused for every video: phones only allow sound from a player
+  // that was started by a tap, and a slideshow starts its later videos by itself.
+  // Only a change of file restarts it. `ref` is new on every folder refresh.
+  useEffect(() => {
+    const v = videoRef.current;
+    if (!v || kind !== "video") return;
+    v.poster = endpoints.thumbUrl(item.ref, "large", item.modifiedAt);
+    v.src = endpoints.streamUrl(item.ref);
+    let current = true;
+    v.play().catch((e: unknown) => {
+      if (!current || (e as Error).name !== "NotAllowedError" || v.muted) return;
+      v.muted = true;
+      setSilenced(true);
+      v.play().catch(() => undefined); // still refused (low power mode): the play button is there
+    });
+    return () => {
+      current = false;
+      // Stop the transfer from the NAS as well as the playback.
+      v.pause();
+      v.removeAttribute("src");
+      v.removeAttribute("poster");
+      v.load();
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [item.path, kind]);
+
+  useEffect(() => {
+    const z = attachZoom(stage.current!, () => imgRef.current ?? (videoRef.current?.hidden === false ? videoRef.current : null), {
+      onChange: setScale,
+      // A second finger landed: this is a zoom after all, so let go of the swipe.
+      onTake: () => {
+        touchX.current = null;
+        release(false);
+      },
+    });
+    zoom.current = z;
+    return () => z.detach();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+  // The player is reused, so its zoom has to be undone between files.
+  useLayoutEffect(() => () => zoom.current?.reset(), [item.path]);
 
   // Preload the next picture so slideshows don't flash.
   useEffect(() => {
@@ -101,7 +187,16 @@ export function Viewer({ items, startPath, onClose }: { items: FileItem[]; start
   useEffect(() => {
     const prev = document.activeElement as HTMLElement | null;
     dialogRef.current?.focus();
+    const overflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    return () => {
+      document.body.style.overflow = overflow;
+      prev?.focus();
+    };
+  }, []);
+  useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      if (e.ctrlKey || e.metaKey || e.altKey) return; // the browser's own shortcuts
       // Sliders and menus inside the viewer use the arrow and letter keys themselves.
       if (e.key !== "Escape" && (e.target as Element | null)?.closest?.("input, select")) return;
       if (e.key === "Escape") onClose();
@@ -109,20 +204,17 @@ export function Viewer({ items, startPath, onClose }: { items: FileItem[]; start
       else if (e.key === "ArrowRight") go(1);
       else if (e.key === "ArrowLeft") go(-1);
       else if (e.key.toLowerCase() === "l") setLoop((v) => !v);
-      else if (e.key.toLowerCase() === "s") setSlideshow((v) => !v);
+      else if (e.key.toLowerCase() === "s") toggleSlideshow();
+      else if (e.key === "+" || e.key === "=") zoom.current?.zoomBy(1.5);
+      else if (e.key === "-") zoom.current?.zoomBy(1 / 1.5);
+      else if (e.key === "0") zoom.current?.reset();
       else return;
       e.preventDefault();
       e.stopImmediatePropagation();
     };
     window.addEventListener("keydown", onKey, true);
-    const overflow = document.body.style.overflow;
-    document.body.style.overflow = "hidden";
-    return () => {
-      window.removeEventListener("keydown", onKey, true);
-      document.body.style.overflow = overflow;
-      prev?.focus();
-    };
-  }, [go, onClose, kind]);
+    return () => window.removeEventListener("keydown", onKey, true);
+  }, [go, onClose, toggleSlideshow, kind]);
 
   const tracks = items.filter((it) => mediaKind(it.name, it.isDir) === "audio");
   const DocView = kind && DOC_VIEWS[kind];
@@ -130,6 +222,7 @@ export function Viewer({ items, startPath, onClose }: { items: FileItem[]; start
   const src = kind === "image-thumb" ? endpoints.thumbUrl(item.ref, "large", item.modifiedAt) : endpoints.streamUrl(item.ref);
   const btn = "press inline-flex h-9 items-center justify-center gap-1.5 pointer-coarse:h-11 pointer-coarse:min-w-11 rounded-lg px-2.5 text-[13px] text-white/85 hover:bg-white/10 hover:text-white";
   const on = "bg-white/15 text-white";
+  const pill = "press inline-flex h-11 min-w-11 items-center justify-center gap-1.5 whitespace-nowrap rounded-lg px-3 text-[13px] text-white hover:bg-white/15";
 
   return (
     <div
@@ -171,14 +264,19 @@ export function Viewer({ items, startPath, onClose }: { items: FileItem[]; start
             {index + 1} of {count}
           </p>
         </div>
-        <button className={`${btn} ${loop ? on : ""}`} aria-pressed={loop} onClick={(e) => (pulse(e.currentTarget), setLoop((v) => !v))} title="Loop the current video or song (L)">
+        <button className={`${btn} ${loop ? on : ""}`} aria-pressed={loop} onClick={(e) => (pulse(e.currentTarget), setLoop((v) => !v))} title={show ? "Start the slideshow again after the last item (L)" : "Loop the current video or song (L)"}>
           <Repeat size={16} />
           <span className="hidden sm:inline">Loop</span>
         </button>
         {count > 1 && (
-          <button className={`${btn} ${slideshow ? on : ""}`} aria-pressed={slideshow} onClick={(e) => (pulse(e.currentTarget), setSlideshow((v) => !v))} title="Play everything in this folder, on repeat (S)">
+          <button className={`${btn} ${slideshow ? on : ""}`} aria-pressed={slideshow} onClick={(e) => (pulse(e.currentTarget), toggleSlideshow())} title={show ? "Play or pause the slideshow (S)" : "Play everything in this folder, on repeat (S)"}>
             <IconSwap show={slideshow ? "pause" : "play"} icons={{ pause: <Pause size={16} />, play: <Play size={16} /> }} />
             <span className="hidden sm:inline">Slideshow</span>
+          </button>
+        )}
+        {onEdit && canEdit(item) && (
+          <button className={btn} onClick={() => onEdit(item)} title="Edit this file">
+            <Pencil size={16} /> Edit
           </button>
         )}
         <a className={btn} href={endpoints.downloadUrl(item.ref)} title="Download">
@@ -187,7 +285,7 @@ export function Viewer({ items, startPath, onClose }: { items: FileItem[]; start
         </a>
       </header>
 
-      <div ref={stage} data-stage className="relative flex min-h-0 flex-1 items-center justify-center px-2 pb-4 md:px-16">
+      <div ref={stage} data-stage className="relative flex min-h-0 flex-1 items-center justify-center overflow-hidden px-2 pb-4 md:px-16">
         {loading && !failed && kind !== "audio" && (
           <Loader2 size={28} className="absolute animate-spin text-white/50" aria-label="Loading" />
         )}
@@ -201,22 +299,7 @@ export function Viewer({ items, startPath, onClose }: { items: FileItem[]; start
               <Download size={15} /> Download
             </a>
           </div>
-        ) : kind === "video" ? (
-          <video
-            key={item.path}
-            src={src}
-            controls
-            autoPlay
-            playsInline
-            loop={loop}
-            preload="metadata"
-            poster={endpoints.thumbUrl(item.ref, "large", item.modifiedAt)}
-            className="max-h-full max-w-full rounded-md bg-black"
-            onLoadedData={() => setLoading(false)}
-            onError={() => fail()}
-            onEnded={() => slideshow && !loop && count > 1 && go(1)}
-          />
-        ) : kind === "audio" ? (
+        ) : kind === "video" ? null : kind === "audio" ? (
           <AudioPlayer tracks={tracks} item={item} loop={loop} onLoop={() => setLoop((v) => !v)} wrap={slideshow} onPick={(t) => setIndex(items.indexOf(t))} onError={() => fail()} />
         ) : DocView ? (
           <Contain key={item.path} onError={() => fail()}>
@@ -232,11 +315,12 @@ export function Viewer({ items, startPath, onClose }: { items: FileItem[]; start
           <TextView key={item.path} fileRef={item.ref} onReady={() => setLoading(false)} onError={() => fail()} />
         ) : heic && undrawn === item.path ? (
           <Suspense fallback={null}>
-            <HeicView key={item.path} item={item} onReady={() => setLoading(false)} onError={fail} />
+            <HeicView key={item.path} imgRef={imgRef} item={item} onReady={() => setLoading(false)} onError={fail} />
           </Suspense>
         ) : (
           <img
             key={item.path}
+            ref={imgRef}
             src={src}
             alt={item.name}
             className={`max-h-full max-w-full select-none object-contain ${loading ? "opacity-0" : `reveal-${from}`}`}
@@ -244,6 +328,47 @@ export function Viewer({ items, startPath, onClose }: { items: FileItem[]; start
             onLoad={() => setLoading(false)}
             onError={() => (heic ? setUndrawn(item.path) : fail())}
           />
+        )}
+
+        {hasVideo && (
+          <video
+            ref={videoRef}
+            hidden={kind !== "video" || failed}
+            // Zoomed in, the player's own buttons would be off screen: tap plays and pauses instead.
+            controls={!zoomed}
+            playsInline
+            loop={loop && !isShow}
+            preload="metadata"
+            // No background colour: Chromium painted it over the picture when zoomed.
+            className="max-h-full max-w-full rounded-md"
+            onClick={(e) => zoomed && togglePlay(e.currentTarget)}
+            onLoadedData={() => setLoading(false)}
+            onPlay={() => setPlaying(true)}
+            onPause={() => setPlaying(false)}
+            onVolumeChange={(e) => !e.currentTarget.muted && setSilenced(false)}
+            onError={() => kind === "video" && fail()}
+            onEnded={() => slideshow && (isShow || !loop) && advance()}
+          />
+        )}
+
+        {(zoomed || (silenced && kind === "video" && !failed)) && (
+          <div className="absolute left-1/2 top-2 z-10 flex -translate-x-1/2 gap-1 rounded-xl bg-black/70 p-1">
+            {silenced && kind === "video" && (
+              <button className={pill} onClick={() => videoRef.current && (videoRef.current.muted = false)}>
+                <VolumeX size={16} /> Turn on sound
+              </button>
+            )}
+            {zoomed && kind === "video" && (
+              <button className={pill} onClick={() => videoRef.current && togglePlay(videoRef.current)} aria-label={playing ? "Pause video" : "Play video"}>
+                {playing ? <Pause size={16} /> : <Play size={16} />}
+              </button>
+            )}
+            {zoomed && (
+              <button className={pill} onClick={() => zoom.current?.reset()} title="Back to normal size (0)">
+                <ZoomOut size={16} /> <span className="tabular">{scale.toFixed(1)}×</span> Reset
+              </button>
+            )}
+          </div>
         )}
 
         {count > 1 && (
@@ -283,6 +408,17 @@ class Contain extends Component<{ onError: () => void; children: ReactNode }, { 
   override render() {
     return this.state.broken ? null : this.props.children;
   }
+}
+
+const togglePlay = (v: HTMLVideoElement) => void (v.paused ? v.play().catch(() => undefined) : v.pause());
+
+/**
+ * Phones only let a player make sound once it has been started by a tap.
+ * Asking it to play during the tap that starts a slideshow counts, even with
+ * nothing loaded yet, so the videos later on can start by themselves.
+ */
+function unlockSound(v: HTMLVideoElement | null) {
+  if (v && !v.getAttribute("src")) v.play().catch(() => undefined);
 }
 
 /** Plain-text preview: the first 512 KB, shown as text (never parsed as HTML or Markdown). */

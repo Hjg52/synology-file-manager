@@ -8,9 +8,10 @@ import { baseName, contentDisposition, DsmPath, FileName } from "../security/pat
 import { CHUNK_BODY_LIMIT } from "../ops/uploads.js";
 import { requireSession } from "./guard.js";
 import { pathFromRef, refFor, RefsQuery } from "../security/refs.js";
-import { recycleCopyOf } from "../locks/locks.js";
+import { norm, recycleCopyOf } from "../locks/locks.js";
 import type { FileStation } from "../synology/filestation.js";
 import type { DsmSession } from "../synology/client.js";
+import { isFatal, listAll } from "../ops/trash.js";
 import { guardBusyTree, guardPath, guardTree, presentItems, vaultAt } from "./locks.js";
 
 /**
@@ -22,6 +23,11 @@ import { guardBusyTree, guardPath, guardTree, presentItems, vaultAt } from "./lo
 const Paths = z.array(DsmPath).min(1, "Choose at least one item.").max(500, "Too many items selected (max 500).");
 const FolderBody = z.object({ parent: DsmPath, name: FileName });
 const RenameBody = z.object({ path: DsmPath, name: FileName });
+const BatchRenameBody = z.object({
+  // Names are checked one by one, so a bad one is reported and skipped, not a failed request.
+  items: z.array(z.object({ path: DsmPath, name: z.string().max(2000) })).min(1, "Choose at least one file.").max(500, "Too many files selected (max 500)."),
+  dryRun: z.boolean(),
+});
 const TransferBody = z.object({ paths: Paths, dest: DsmPath, mode: z.enum(["copy", "move"]), overwrite: z.boolean().default(false) });
 const DeleteBody = z.object({ paths: Paths });
 const IdParam = z.object({ id: z.string().regex(/^[A-Za-z0-9_-]{10,64}$/, "Invalid id.") });
@@ -33,6 +39,10 @@ const UploadCreate = z.object({
   size: z.number().int().min(0).max(2 ** 50),
   mtime: z.number().int().min(0).max(4_102_444_800_000).optional(),
   overwrite: z.boolean().default(false),
+  /** Text editor (TD-039): only replace the file if the NAS copy still has this SHA-256; otherwise fail with CHANGED. */
+  expectSha256: z.string().regex(/^[0-9a-f]{64}$/, "Invalid file version.").optional(),
+  /** false: always start from nothing and never offer this upload for resuming. */
+  resume: z.boolean().default(true),
 });
 const UploadCheck = z.object({ dest: DsmPath, names: z.array(FileName).min(1).max(200) });
 const ChunkQuery = z.object({ offset: z.coerce.number().int().min(0).max(2 ** 50) });
@@ -107,6 +117,66 @@ export const opsRoutes =
       // The old name no longer exists: drop it from the user's recents.
       await s.db.delete(recents).where(and(eq(recents.username, userKey(req)), eq(recents.path, b.path)));
       return { item: { ...item, ref: refFor(s, req, item.path) } };
+    });
+
+    /**
+     * Batch rename (TD-041). The browser sends the exact new names it shows;
+     * `dryRun` checks them without changing anything, and applying runs the
+     * same checks again on a fresh listing. A name that is taken is skipped,
+     * even if the file holding it is being renamed in the same batch.
+     */
+    app.post("/rename-batch", { bodyLimit: 4 * 1024 * 1024 }, async (req) => {
+      const b = BatchRenameBody.parse(req.body);
+      const dsm = dsmOf(req);
+      const parents = new Set<string>();
+      for (const i of b.items) {
+        if (isShareRoot(i.path)) throw new AppError("INVALID_REQUEST", "Shared folders can only be renamed in DSM.");
+        await guardPath(s, req, i.path);
+        parents.add(parentOf(i.path));
+      }
+      for (const p of parents) if (await vaultAt(s, req, p)) throw new AppError("INVALID_REQUEST", "Renaming several files at once isn't available inside encrypted folders yet. Rename them one at a time.");
+
+      const folders = new Map<string, { isDir: Map<string, boolean>; taken: Set<string> }>();
+      for (const p of parents) {
+        const all = await listAll(files(), dsm, p);
+        folders.set(p, { isDir: new Map(all.map((i) => [i.name.normalize("NFC"), i.isDir])), taken: new Set(all.map((i) => norm(i.name))) });
+      }
+      type Status = "ok" | "renamed" | "same" | "taken" | "invalid" | "folder" | "missing" | "failed";
+      const results: { path: string; status: Status; message?: string }[] = [];
+      let renamed = 0;
+      for (const { path, name: raw } of b.items) {
+        const add = (status: Status, message?: string) => void results.push({ path, status, ...(message ? { message } : {}) });
+        const old = baseName(path);
+        const { isDir, taken } = folders.get(parentOf(path))!;
+        const valid = FileName.safeParse(raw);
+        const name = valid.success ? valid.data : "";
+        if (!isDir.has(old)) add("missing", "It's no longer there.");
+        else if (isDir.get(old)) add("folder", "Folders aren't renamed.");
+        else if (!valid.success) add("invalid", valid.error.issues[0]?.message);
+        else if (name === old) add("same");
+        // Compared without case: names that differ only in case clash on Windows and Mac.
+        else if (taken.has(norm(name)) && norm(name) !== norm(old)) add("taken", "That name is already taken.");
+        else if (b.dryRun) {
+          taken.add(norm(name));
+          add("ok");
+        } else {
+          try {
+            const item = await files().rename(dsm, path, name);
+            taken.add(norm(name));
+            renamed++;
+            add("renamed");
+            const me = userKey(req);
+            await s.db.delete(recents).where(and(eq(recents.username, me), eq(recents.path, path)));
+            await s.db.delete(favourites).where(and(eq(favourites.username, me), eq(favourites.path, item.path)));
+            await s.db.update(favourites).set({ path: item.path, name: item.name }).where(and(eq(favourites.username, me), eq(favourites.path, path)));
+          } catch (e) {
+            if (isFatal(e)) throw e;
+            add("failed", (e as AppError).message);
+          }
+        }
+      }
+      if (!b.dryRun && renamed) await op(req, "rename", `${renamed} file(s) in ${[...parents].slice(0, 3).join(", ")}`, [...parents]);
+      return { results };
     });
 
     // --- Background tasks: copy, move, delete -------------------------------
@@ -307,16 +377,19 @@ export const opsRoutes =
     app.post("/uploads/:id/complete", async (req) => {
       const { id } = IdParam.parse(req.params);
       const cur = s.uploads!.status(id, req.appSession!.id);
+      // Locked since the upload began: without its key an encrypted folder would
+      // look like a plain one here, and the file would land on the NAS in the clear.
+      await guardPath(s, req, cur.dest);
       const v = await vaultAt(s, req, cur.dest);
       const dsm = dsmOf(req);
       // Into an encrypted folder: encrypt while pushing, then add it to the index.
       const fk = v ? Buffer.from(v.fk) : null;
       const push = v && fk
-        ? async (staged: { name: string; size: number; mtime?: number; overwrite: boolean; open: () => import("node:stream").Readable }) => {
+        ? async (staged: { name: string; size: number; mtime?: number; overwrite: boolean; expectSha256?: string; open: () => import("node:stream").Readable }) => {
             const blob = await s.vaults!.putBlob(dsm, v.lock, fk, staged.size, async () => staged.open());
             const rel = v.rel ? `${v.rel}/${staged.name}` : staged.name;
             try {
-              const old = await s.vaults!.addFile(dsm, v.lock, fk, rel, blob, staged.size, staged.mtime, staged.overwrite);
+              const old = await s.vaults!.addFile(dsm, v.lock, fk, rel, blob, staged.size, staged.mtime, staged.overwrite, staged.expectSha256);
               if (old.length) await files().deleteStart(dsm, old).catch(() => undefined);
             } catch (e) {
               await files().deleteStart(dsm, [`${v.lock.path}/${blob.id}.sfm`]).catch(() => undefined);

@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, type Ref } from "react";
 import { endpoints } from "../../api/client";
 import { DocError } from "../../lib/docs/zip";
 import { messageOf, type DocProps } from "./shared";
@@ -10,7 +10,7 @@ const MAX = 80 * 1024 * 1024;
  * folders, elsewhere when DSM lacks the HEIC add-on. Safari can show the file
  * itself; other browsers get it decoded in a worker, on this device.
  */
-export default function HeicView({ item, onReady, onError }: DocProps) {
+export default function HeicView({ item, onReady, onError, imgRef }: DocProps & { imgRef?: Ref<HTMLImageElement> }) {
   const [url, setUrl] = useState<string | null>(null);
   useEffect(() => {
     const ctl = new AbortController();
@@ -52,5 +52,5 @@ export default function HeicView({ item, onReady, onError }: DocProps) {
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [item.ref]);
-  return url ? <img src={url} alt={item.name} draggable={false} className="max-h-full max-w-full select-none object-contain" /> : null;
+  return url ? <img ref={imgRef} src={url} alt={item.name} draggable={false} className="max-h-full max-w-full select-none object-contain" /> : null;
 }

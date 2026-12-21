@@ -6,7 +6,7 @@ import { PassThrough, Readable, Transform } from "node:stream";
 import { buffer } from "node:stream/consumers";
 import { pipeline } from "node:stream/promises";
 import type { Logger } from "pino";
-import { AppError } from "../errors.js";
+import { AppError, changedError } from "../errors.js";
 import type { DsmSession } from "../synology/client.js";
 import { safeErr } from "../synology/client.js";
 import type { FileItem, FileStation } from "../synology/filestation.js";
@@ -454,11 +454,13 @@ export class Vaults {
   }
 
   /** Adds an uploaded file (already encrypted into a blob). */
-  async addFile(dsm: DsmSession, lock: Lock, fk: Buffer, rel: string, blob: { id: string; sha256: string }, size: number, mtime: number | undefined, overwrite: boolean): Promise<string[]> {
+  async addFile(dsm: DsmSession, lock: Lock, fk: Buffer, rel: string, blob: { id: string; sha256: string }, size: number, mtime: number | undefined, overwrite: boolean, expectSha256?: string): Promise<string[]> {
     return this.mutate(dsm, lock, fk, (idx) => {
       const p = parentRel(rel);
       if (p && !this.find(idx, p)?.dir) throw new AppError("NOT_FOUND", "That folder doesn't exist any more.");
       const old = this.find(idx, rel);
+      // Checked under the index lock, so nothing can change in between.
+      if (expectSha256 && old?.sha256 !== expectSha256) throw changedError(Boolean(old));
       if (old && (old.dir || !overwrite)) throw new AppError("CONFLICT", "A file with that name already exists here.");
       idx.entries = idx.entries.filter((e) => e !== old);
       idx.entries.push({ path: rel, dir: false, id: blob.id, size, sha256: blob.sha256, mtime: mtime ? Math.floor(mtime / 1000) : Math.floor(Date.now() / 1000) });
