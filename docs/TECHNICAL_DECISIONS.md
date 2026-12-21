@@ -199,7 +199,7 @@ Harry asked for ten interaction principles to be applied without changing the lo
 - **Progressive loading.** The next page is requested 800px before the end of the list; after a failed page only the button retries. Changing the sort keeps the current rows, only within the same folder. "Lock all" also drops cached listings that aren't on screen.
 - **Fewer choices at once.** Account actions fold under the user name, lock settings under "Lock options"; Lock now, Lock all and panic stay one tap away.
 
-### TD-041 Zoom in the viewer and picked slideshows (2026-12-21, v0.10.0)
+### TD-043 Zoom in the viewer and picked slideshows (2026-12-21, v0.12.0)
 Harry asked to pinch-zoom photos and videos, and to play a selection of them as a slideshow with autoplay and a loop option. This lifts TD-027's "no pinch-zoom on photos" without touching the page-wide block.
 - **Zoom is ours, not the browser's.** `lib/zoom.ts` scales only the picture or video with a CSS transform (1-6x). It catches touches before the page and the player see them: the page can't zoom, and Safari's player should not turn a pinch into full screen. While zoomed, one finger moves the picture instead of swiping. Computers get trackpad pinch, Ctrl+wheel, double click, drag and `+` `-` `0`.
 - **Zoomed video.** The player's own buttons would scale off screen, so they are replaced by a small bar (play/pause, reset). They are only removed once the fingers lift, because removing what a finger is on ends its touch events.
