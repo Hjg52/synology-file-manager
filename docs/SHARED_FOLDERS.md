@@ -1,6 +1,6 @@
 # Shared folders for other people: design
 
-**Status: proposal, 2026-12-21. Nothing here is built. Harry decides.**
+**Status: decided 2026-12-21: not sharing.** Harry chose to keep the app for one person only. Nothing here is built. This page is kept as a record, and as the starting point if that ever changes.
 
 ## In short
 
@@ -119,7 +119,7 @@ One setting also needs fixing. Every sign-in reaches DSM from the container's ad
 
 **Not confirmed:** Synology's help pages couldn't be read while writing this, so the DSM details without a link (application rules by address, Recycle Bin restriction, how fast a disabled account loses a running session) come from general knowledge and are to be checked in step 3.
 
-## Decisions for Harry
+## Decisions for Harry (answered: don't share)
 
 1. Go ahead with option A, or not at all? Not sharing is the most private choice.
 2. Who, and does anyone really need to write? Recommended: read-only to start.
