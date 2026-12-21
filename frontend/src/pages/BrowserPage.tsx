@@ -23,7 +23,8 @@ import { FileIcon, fileKind } from "../components/FileIcon";
 import { GridThumb, ListThumb } from "../components/Thumb";
 import { TextEditor } from "../components/TextEditor";
 import { Viewer } from "../components/Viewer";
-import { mediaKind } from "../lib/media";
+import { SlideshowDialog } from "../components/SlideshowDialog";
+import { canSlideshow, mediaKind } from "../lib/media";
 import { Button, IconButton, Logo } from "../components/ui";
 import { ConfirmDialog, FolderPicker, NameDialog } from "../components/Dialogs";
 import { ActivityPanel } from "../components/ActivityPanel";
@@ -62,6 +63,8 @@ export function BrowserPage() {
   const [menu, setMenu] = useState<{ items: FileItem[]; x: number; y: number } | null>(null);
   const [newMenu, setNewMenu] = useState(false);
   const [viewing, setViewing] = useState<string | null>(null);
+  /** A slideshow of picked items. Kept apart from the list, so a refresh doesn't disturb it. */
+  const [show, setShow] = useState<{ items: FileItem[]; loop: boolean } | null>(null);
   /** Text file open in the editor. Kept when the folder underneath changes (browser Back), so edits aren't lost. */
   const [editing, setEditing] = useState<FileItem | null>(null);
   const [dialog, setDialog] = useState<Dialog | null>(null);
@@ -91,6 +94,7 @@ export function BrowserPage() {
     setNavOpen(false);
     setViewing(null);
     setWorking(new Set());
+    setShow(null);
     setSearch((s) => {
       if (s) void endpoints.searchClear(s.id).catch(() => undefined);
       return null;
@@ -218,6 +222,10 @@ export function BrowserPage() {
     if (list.length === 1 && !list[0]!.isDir) return download(list[0]!);
     navigateTo(endpoints.archiveUrl(list.map((i) => i.ref)));
   };
+  const slideshowOf = (list: FileItem[]) => {
+    const slides = list.filter(canSlideshow);
+    return slides.length > 1 ? () => setDialog({ type: "slideshow", items: slides, skipped: list.length - slides.length }) : undefined;
+  };
   const toggleFavourite = (item: FileItem) => {
     pulse(document.getElementById(rowId(item.path))?.querySelector("[data-thumb]"));
     void favs.toggle(item);
@@ -285,7 +293,7 @@ export function BrowserPage() {
   // Delete deletes, F2 renames, Ctrl/Cmd+A selects all.
   useEffect(() => {
     function onKey(e: KeyboardEvent) {
-      if (viewing || editing || dialog) return;
+      if (viewing || editing || show || dialog) return;
       const target = e.target as HTMLElement;
       // A ticked checkbox keeps focus but takes no text, so shortcuts still apply.
       const typing = (target.tagName === "INPUT" && (target as HTMLInputElement).type !== "checkbox") || target.tagName === "TEXTAREA";
@@ -341,7 +349,7 @@ export function BrowserPage() {
     }
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [items, cursor, open, path, navigate, viewing, editing, dialog, selection, atRoot, search]);
+  }, [items, cursor, open, path, navigate, viewing, editing, show, dialog, selection, atRoot, search]);
 
   useEffect(() => {
     if (!menu && !newMenu) return;
@@ -382,6 +390,7 @@ export function BrowserPage() {
     setUnlockedAny(false);
     forgetSealedPaths();
     setViewing(null);
+    setShow(null);
     setEditing(null);
     setDetails(null);
     if (inLock) routerNavigate("/browse", { state: null, replace: true });
@@ -744,6 +753,7 @@ export function BrowserPage() {
                 onSelectAll={selectAll}
                 readOnly={atRoot}
                 onClear={clearSelection}
+                onSlideshow={slideshowOf(selection)}
                 onDownload={() => downloadItems(selection)}
                 onCopy={() => setDialog({ type: "transfer", mode: "copy", items: selection })}
                 onMove={() => setDialog({ type: "transfer", mode: "move", items: selection })}
@@ -784,6 +794,7 @@ export function BrowserPage() {
           readOnly={atRoot}
           favourite={menu.items.length === 1 && favPaths.has(menu.items[0]!.path)}
           onOpen={() => open(menu.items[0]!)}
+          onSlideshow={slideshowOf(menu.items)}
           onDownload={() => downloadItems(menu.items)}
           detailsOpen={menu.items.length === 1 && details?.path === menu.items[0]!.path}
           onDetails={() => toggleDetails(menu.items[0]!)}
@@ -919,6 +930,21 @@ export function BrowserPage() {
       )}
       {dialog?.type === "encryption" && <EncryptionDialog item={dialog.item} onChanged={afterLockChange} onClose={() => setDialog(null)} />}
 
+      {dialog?.type === "slideshow" && (
+        <SlideshowDialog
+          items={dialog.items}
+          skipped={dialog.skipped}
+          onClose={() => setDialog(null)}
+          // Synchronous, so the player exists while the tap on Start still counts (sound on phones).
+          onStart={(loop) =>
+            flushSync(() => {
+              setShow({ items: dialog.items, loop });
+              setDialog(null);
+            })
+          }
+        />
+      )}
+      {show && <Viewer items={show.items} startPath={show.items[0]!.path} show={show} onClose={() => setShow(null)} />}
       {viewing && viewable.length > 0 && <Viewer items={viewable} startPath={viewing} onClose={() => setViewing(null)} onEdit={(i) => (setViewing(null), setEditing(i))} />}
       {editing && (
         <TextEditor
@@ -943,6 +969,7 @@ type Dialog =
   | { type: "batchRename"; items: FileItem[] }
   | { type: "delete"; items: FileItem[] }
   | { type: "transfer"; mode: "copy" | "move"; items: FileItem[] }
+  | { type: "slideshow"; items: FileItem[]; skipped: number }
   | { type: "error"; message: string }
   | { type: "lock"; item: FileItem }
   | { type: "unlock"; item: FileItem }
@@ -1020,6 +1047,7 @@ function SelectionBar(p: {
   allSelected: boolean;
   onSelectAll: (on: boolean) => void;
   onClear: () => void;
+  onSlideshow?: () => void;
   onDownload: () => void;
   onCopy: () => void;
   onMove: () => void;
@@ -1027,6 +1055,7 @@ function SelectionBar(p: {
   onDelete: () => void;
 }) {
   const actions = [
+    ...(p.onSlideshow ? [{ label: "Slideshow", icon: Play, run: p.onSlideshow }] : []),
     { label: "Download", icon: Download, run: p.onDownload },
     ...(p.readOnly
       ? []
@@ -1384,6 +1413,7 @@ function ContextMenu(p: {
   favourite: boolean;
   detailsOpen: boolean;
   onOpen: () => void;
+  onSlideshow?: () => void;
   onDownload: () => void;
   onDetails: () => void;
   onRename: () => void;
@@ -1440,6 +1470,11 @@ function ContextMenu(p: {
         {p.onShowInFolder && (
           <button role="menuitem" className={MENU_BTN} onClick={p.onShowInFolder}>
             <FolderOpen size={15} /> Show in folder
+          </button>
+        )}
+        {p.onSlideshow && (
+          <button role="menuitem" className={MENU_BTN} onClick={p.onSlideshow}>
+            <Play size={15} /> Slideshow…
           </button>
         )}
         <button role="menuitem" className={MENU_BTN} onClick={p.onDownload} autoFocus={Boolean(one && !one.isDir && !media)}>
