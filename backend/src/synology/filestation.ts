@@ -295,6 +295,17 @@ export class FileStation {
     return normalise(f);
   }
 
+  /** Size and times of several items. Items that are gone are left out. */
+  async getInfoMany(session: DsmSession, paths: string[]): Promise<FileItem[]> {
+    const d = await this.dsm.call<{ files?: (DsmFile & { code?: number })[] }>(
+      "SYNO.FileStation.List",
+      "getinfo",
+      { path: j(paths), additional: j(["size", "time"]) },
+      session,
+    );
+    return (d.files ?? []).filter((f) => !f.code).map(normalise);
+  }
+
   /** Start DSM computing a file's MD5 on the NAS (SYNO.FileStation.MD5). */
   async md5Start(session: DsmSession, path: string): Promise<string> {
     const d = await this.dsm.call<{ taskid: string }>("SYNO.FileStation.MD5", "start", { file_path: j(path) }, session);

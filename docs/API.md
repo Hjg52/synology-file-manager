@@ -54,6 +54,11 @@ Mutating requests (`POST`, `PUT`, `DELETE`) must send `X-CSRF-Token` (the value 
 | POST | `/api/files/storage/measure/:id/cancel` | cookie + CSRF | Stops it. |
 | POST | `/api/files/storage/big` | cookie + CSRF | `{path, minMb}` → `{id}` (null inside an encrypted folder). |
 | GET | `/api/files/storage/big/:id` | cookie | `{finished, items}`: up to 50 biggest files, locked areas left out. |
+| POST | `/api/files/duplicates` | cookie + CSRF | `{path}` → `{id}`. Starts a read-only duplicate check, replacing this session's last one. |
+| GET | `/api/files/duplicates/:id` | cookie | `{state, files, comparedBytes, compareBytes, found, groups, copies, wasted, skipped, partial, error?}`; state `listing`/`comparing`/`done`/`error`. |
+| GET | `/api/files/duplicates/:id/groups?offset&limit` | cookie | `{groups: [{id, files}], next}`, in the order found (biggest files first). Pass `next` as the next `offset`. |
+| POST | `/api/files/duplicates/:id/check` | cookie + CSRF | `{paths}` (max 500). 409 unless every file is unchanged and an unchanged copy of each stays. Deletes nothing. |
+| POST | `/api/files/duplicates/:id/stop` | cookie + CSRF | Stops it and forgets the results. |
 
 Locked folders appear in listings as `{name: <disguise or real name>, path: "locked:<id>", ref: "", isDir: true, lock: {id, state: "locked"}}`; anything inside them is left out of listings, search, favourites and recents, and every route that takes a path or ref inside one answers `423 LOCKED`. Unlocked ones carry `lock: {id, state: "unlocked", disguise}`, and listings inside them carry `inLock: true`. Inside an encrypted folder listings also carry `encrypted: true`; the internal `.sfm-*` and `<id>.sfm` files are never listed. Copy/move into or out of an encrypted folder answers 409 and zip downloads 400.
 | GET | `/api/files/recents` | cookie | `{items: [{path, name, isDir: false, modifiedAt?, ref}]}`, newest first, max 12, per user. |
