@@ -5,7 +5,7 @@ import { AppError } from "../errors.js";
 
 /**
  * Recently deleted: restoring from, and clearing out, DSM's Recycle Bin
- * (TD-043). Everything here runs with the caller's own DSM session.
+ * (TD-041). Everything here runs with the caller's own DSM session.
  */
 
 const PAGE = 1000;

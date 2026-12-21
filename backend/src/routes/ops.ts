@@ -116,7 +116,7 @@ export const opsRoutes =
     });
 
     /**
-     * Batch rename (TD-043). The browser sends the exact new names it shows;
+     * Batch rename (TD-041). The browser sends the exact new names it shows;
      * `dryRun` checks them without changing anything, and applying runs the
      * same checks again on a fresh listing. A name that is taken is skipped,
      * even if the file holding it is being renamed in the same batch.
