@@ -135,6 +135,17 @@ describe("encrypted folders", () => {
     expect(up.state).toBe("done");
     expect(nasDump()).not.toMatch(/PLAIN-UPLOAD|new note/);
     expect((await call("GET", "/api/files/download?path=/home/Notes/Tax/new note.txt")).body).toBe("PLAIN-UPLOAD");
+    // Files the browser's own readers open follow the same rules: ranges while unlocked, nothing once locked.
+    for (const name of ["plan.docx", "IMG_1.heic"]) {
+      expect((await upload("/home/Notes", name, Buffer.from("PK-CONTAINER"))).state).toBe("done");
+      const head = await call("GET", `/api/files/stream?path=/home/Notes/${name}`, undefined, { range: "bytes=0-1" });
+      expect([head.statusCode, head.body, head.headers["content-type"], head.headers["content-range"]]).toEqual([206, "PK", "application/octet-stream", "bytes 0-1/12"]);
+      expect((await call("GET", `/api/files/thumb?path=/home/Notes/${name}`)).statusCode).not.toBe(200);
+      await call("POST", `/api/files/locks/${id}/lock`);
+      expect((await call("GET", `/api/files/stream?path=/home/Notes/${name}`)).statusCode).toBe(423);
+      await call("POST", `/api/files/locks/${id}/unlock`, { password: PW });
+      await call("POST", "/api/files/delete", { paths: [`/home/Notes/${name}`] });
+    }
     // Staging is encrypted at rest and cleaned up.
     expect(readdirSync(staging).map((f) => readFileSync(join(staging, f), "latin1")).join("")).not.toContain("PLAIN-UPLOAD");
 

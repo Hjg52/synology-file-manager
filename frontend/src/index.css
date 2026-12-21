@@ -276,3 +276,51 @@ body {
   .press:active:not(:disabled) { scale: none; }
   * { transition-duration: 0ms !important; }
 }
+
+/*
+ * Document previews (TD-042). Documents are white paper in both themes; their
+ * own colours are chosen for that. Styles are scoped to the page, so nothing
+ * in a document can restyle the app.
+ */
+.doc-page {
+  background: #ffffff;
+  color: #1a2126;
+  color-scheme: light;
+}
+.doc-prose {
+  --book-link: #0b6e78;
+  line-height: 1.65;
+  overflow-wrap: break-word;
+}
+.doc-book {
+  font-family: Georgia, "Iowan Old Style", serif;
+}
+.doc-book-dark {
+  --book-link: #7fd3da;
+  background: #15191c;
+  color: #d8dee2;
+  & a {
+    color: var(--book-link);
+  }
+}
+.doc-prose {
+  & h1, & h2, & h3, & h4, & h5, & h6 { margin: 1.4em 0 0.5em; font-weight: 600; line-height: 1.25; }
+  & > :first-child { margin-top: 0; }
+  & h1 { font-size: 1.8em; }
+  & h2 { font-size: 1.45em; }
+  & h3 { font-size: 1.2em; }
+  & p, & ul, & ol, & dl, & pre, & table, & figure { margin: 0 0 0.9em; }
+  & ul { list-style: disc; padding-left: 1.6em; }
+  & ol { list-style: decimal; padding-left: 1.6em; }
+  & li > p { margin-bottom: 0.3em; }
+  & li > ul, & li > ol { margin-bottom: 0; }
+  & blockquote { margin: 0 0 0.9em; border-left: 3px solid color-mix(in srgb, currentColor 25%, transparent); padding-left: 1em; opacity: 0.85; }
+  & hr { margin: 1.6em 0; border-color: color-mix(in srgb, currentColor 20%, transparent); }
+  & code, & kbd, & samp { border-radius: 4px; background: color-mix(in srgb, currentColor 8%, transparent); padding: 0.1em 0.3em; font-family: ui-monospace, monospace; font-size: 0.88em; }
+  & pre { overflow-x: auto; border-radius: 8px; background: color-mix(in srgb, currentColor 6%, transparent); padding: 0.8em 1em; }
+  & pre code { background: none; padding: 0; }
+  & table { border-collapse: collapse; }
+  & th, & td { border: 1px solid color-mix(in srgb, currentColor 22%, transparent); padding: 0.3em 0.7em; text-align: left; vertical-align: top; }
+  & th { font-weight: 600; }
+  & img { display: inline-block; }
+}

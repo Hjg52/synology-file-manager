@@ -1,7 +1,9 @@
-import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
-import { ChevronLeft, ChevronRight, Download, ListMusic, Loader2, Pause, Pencil, Play, Repeat, VolumeX, WrapText, X, ZoomOut } from "lucide-react";
+import { Component, lazy, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState, type ComponentType, type ReactNode } from "react";
+import { ChevronLeft, ChevronRight, Download, Loader2, Pause, Pencil, Play, Repeat, VolumeX, WrapText, X, ZoomOut } from "lucide-react";
 import { endpoints, type FileItem } from "../api/client";
-import { mediaKind } from "../lib/media";
+import { ext, mediaKind, type MediaKind } from "../lib/media";
+import { AudioPlayer } from "./AudioPlayer";
+import type { DocProps } from "./docs/shared";
 import { pulse, rubberBand } from "../lib/motion";
 import { IconSwap } from "./motion";
 import { attachZoom, type Zoom } from "../lib/zoom";
@@ -11,9 +13,20 @@ import { canEdit } from "../lib/textFile";
 const SLIDE_MS = 5000;
 const TEXT_MAX = 512 * 1024;
 const PdfView = lazy(() => import("./PdfView"));
+const HeicView = lazy(() => import("./docs/HeicView"));
+/** Document readers, each loaded only when such a file is opened (TD-042). */
+const DOC_VIEWS: Partial<Record<MediaKind, ComponentType<DocProps>>> = {
+  markdown: lazy(() => import("./docs/MarkdownView")),
+  csv: lazy(() => import("./docs/CsvView")),
+  docx: lazy(() => import("./docs/WordView")),
+  xlsx: lazy(() => import("./docs/SheetView")),
+  pptx: lazy(() => import("./docs/SlidesView")),
+  epub: lazy(() => import("./docs/BookView")),
+  zip: lazy(() => import("./docs/ZipView")),
+};
 
 /**
- * Full-screen viewer for pictures, video, audio, PDFs and text in the current folder.
+ * Full-screen viewer for pictures, video, audio, documents, books and zips in the current folder.
  * - Previous/next (arrows, swipe) wrap around the folder.
  * - Loop repeats the current video or song.
  * - Slideshow advances through every picture and video, looping back to the start.
@@ -29,7 +42,12 @@ export function Viewer({ items, startPath, show, onClose, onEdit }: { items: Fil
   const [loop, setLoop] = useState(() => (show ? show.loop : localStorage.getItem("viewer.loop") === "1"));
   const [slideshow, setSlideshow] = useState(Boolean(show));
   const [loading, setLoading] = useState(true);
-  const [failed, setFailed] = useState(false);
+  /** Why it can't be shown; an empty string when there is nothing specific to say. */
+  const [failure, setFailure] = useState<string | null>(null);
+  const failed = failure !== null;
+  const fail = (message = "") => setFailure(message);
+  /** Pictures DSM has no preview of, decoded here instead. */
+  const [undrawn, setUndrawn] = useState<string | null>(null);
   const dialogRef = useRef<HTMLDivElement>(null);
   const touchX = useRef<number | null>(null);
   const stage = useRef<HTMLDivElement>(null);
@@ -56,7 +74,7 @@ export function Viewer({ items, startPath, show, onClose, onEdit }: { items: Fil
   }, [loop, isShow]);
   useEffect(() => {
     setLoading(true);
-    setFailed(false);
+    setFailure(null);
   }, [item.path]);
 
   const go = useCallback(
@@ -179,7 +197,10 @@ export function Viewer({ items, startPath, show, onClose, onEdit }: { items: Fil
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.ctrlKey || e.metaKey || e.altKey) return; // the browser's own shortcuts
+      // Sliders and menus inside the viewer use the arrow and letter keys themselves.
+      if (e.key !== "Escape" && (e.target as Element | null)?.closest?.("input, select")) return;
       if (e.key === "Escape") onClose();
+      else if (kind === "epub" && e.key.startsWith("Arrow")) return; // turns the book's pages
       else if (e.key === "ArrowRight") go(1);
       else if (e.key === "ArrowLeft") go(-1);
       else if (e.key.toLowerCase() === "l") setLoop((v) => !v);
@@ -193,15 +214,11 @@ export function Viewer({ items, startPath, show, onClose, onEdit }: { items: Fil
     };
     window.addEventListener("keydown", onKey, true);
     return () => window.removeEventListener("keydown", onKey, true);
-  }, [go, onClose, toggleSlideshow]);
+  }, [go, onClose, toggleSlideshow, kind]);
 
-  // Audio playlist: the folder's songs in order; at the end of one, the next plays.
-  const tracks = items.map((it, i) => ({ it, i })).filter(({ it }) => mediaKind(it.name, it.isDir) === "audio");
-  const nextTrack = () => {
-    const later = tracks.find((t) => t.i > index) ?? (slideshow ? tracks[0] : undefined);
-    if (later && later.i !== index) setIndex(later.i);
-  };
-
+  const tracks = items.filter((it) => mediaKind(it.name, it.isDir) === "audio");
+  const DocView = kind && DOC_VIEWS[kind];
+  const heic = kind === "image-thumb" && /^hei[cf]$/.test(ext(item.name));
   const src = kind === "image-thumb" ? endpoints.thumbUrl(item.ref, "large", item.modifiedAt) : endpoints.streamUrl(item.ref);
   const btn = "press inline-flex h-9 items-center justify-center gap-1.5 pointer-coarse:h-11 pointer-coarse:min-w-11 rounded-lg px-2.5 text-[13px] text-white/85 hover:bg-white/10 hover:text-white";
   const on = "bg-white/15 text-white";
@@ -215,7 +232,10 @@ export function Viewer({ items, startPath, show, onClose, onEdit }: { items: Fil
       aria-label={`Viewing ${item.name}`}
       tabIndex={-1}
       className="fade-in fixed inset-0 z-[60] flex flex-col bg-[#0a0d0f] pb-[env(safe-area-inset-bottom)] pl-[env(safe-area-inset-left)] pr-[env(safe-area-inset-right)] pt-[env(safe-area-inset-top)] text-white outline-none"
-      onTouchStart={(e) => (touchX.current = e.touches[0]?.clientX ?? null)}
+      onTouchStart={(e) => {
+        // Wide tables, sliders and books use sideways movement themselves.
+        touchX.current = (e.target as Element).closest("[data-own-swipe]") ? null : (e.touches[0]?.clientX ?? null);
+      }}
       onTouchMove={(e) => {
         const x = e.touches[0]?.clientX;
         if (touchX.current !== null && x !== undefined && e.touches.length === 1) drag(x - touchX.current);
@@ -273,51 +293,30 @@ export function Viewer({ items, startPath, show, onClose, onEdit }: { items: Fil
           <div className="max-w-sm text-center" role="alert">
             <p className="font-medium">{kind === "video" ? "This video can't play in your browser" : "This file can't be shown"}</p>
             <p className="mt-1 text-sm text-white/60">
-              {kind === "video" ? "Browsers play MP4 (H.264) and WebM best. Download it to watch in another app." : "Download it to open it in another app."}
+              {kind === "video" ? "Browsers play MP4 (H.264) and WebM best. Download it to watch in another app." : `${failure ? `${failure} ` : ""}Download it to open it in another app.`}
             </p>
             <a href={endpoints.downloadUrl(item.ref)} className="mt-4 inline-flex h-9 items-center gap-2 rounded-lg bg-white/15 px-3.5 text-sm hover:bg-white/25">
               <Download size={15} /> Download
             </a>
           </div>
         ) : kind === "video" ? null : kind === "audio" ? (
-          <div className="flex max-h-full w-full max-w-md flex-col text-center">
-            <p className="mb-4 truncate text-lg font-medium">{item.name}</p>
-            <audio
-              key={item.path}
-              src={src}
-              controls
-              autoPlay
-              loop={loop}
-              className="w-full shrink-0"
-              onError={() => setFailed(true)}
-              onEnded={() => !loop && nextTrack()}
-            />
-            {tracks.length > 1 && (
-              <ol className="mt-5 min-h-0 overflow-auto rounded-lg bg-white/5 py-1 text-left text-[13px]" aria-label="Playlist">
-                <li className="flex items-center gap-2 px-3 py-1.5 text-xs text-white/50">
-                  <ListMusic size={14} /> Plays through the folder ({tracks.length} songs)
-                </li>
-                {tracks.map((t, n) => (
-                  <li key={t.it.path}>
-                    <button
-                      className={`flex w-full items-center gap-3 px-3 py-1.5 pointer-coarse:py-3 hover:bg-white/10 ${t.i === index ? "text-white" : "text-white/70"}`}
-                      aria-current={t.i === index}
-                      onClick={() => setIndex(t.i)}
-                    >
-                      <span className="tabular w-5 text-right text-white/40">{t.i === index ? "▶" : n + 1}</span>
-                      <span className="truncate">{t.it.name}</span>
-                    </button>
-                  </li>
-                ))}
-              </ol>
-            )}
-          </div>
+          <AudioPlayer tracks={tracks} item={item} loop={loop} onLoop={() => setLoop((v) => !v)} wrap={slideshow} onPick={(t) => setIndex(items.indexOf(t))} onError={() => fail()} />
+        ) : DocView ? (
+          <Contain key={item.path} onError={() => fail()}>
+            <Suspense fallback={null}>
+              <DocView item={item} onReady={() => setLoading(false)} onError={fail} />
+            </Suspense>
+          </Contain>
         ) : kind === "pdf" ? (
           <Suspense fallback={null}>
-            <PdfView key={item.path} fileRef={item.ref} onReady={() => setLoading(false)} onError={() => setFailed(true)} />
+            <PdfView key={item.path} fileRef={item.ref} onReady={() => setLoading(false)} onError={() => fail()} />
           </Suspense>
         ) : kind === "text" ? (
-          <TextView key={item.path} fileRef={item.ref} onReady={() => setLoading(false)} onError={() => setFailed(true)} />
+          <TextView key={item.path} fileRef={item.ref} onReady={() => setLoading(false)} onError={() => fail()} />
+        ) : heic && undrawn === item.path ? (
+          <Suspense fallback={null}>
+            <HeicView key={item.path} imgRef={imgRef} item={item} onReady={() => setLoading(false)} onError={fail} />
+          </Suspense>
         ) : (
           <img
             key={item.path}
@@ -327,7 +326,7 @@ export function Viewer({ items, startPath, show, onClose, onEdit }: { items: Fil
             className={`max-h-full max-w-full select-none object-contain ${loading ? "opacity-0" : `reveal-${from}`}`}
             draggable={false}
             onLoad={() => setLoading(false)}
-            onError={() => setFailed(true)}
+            onError={() => (heic ? setUndrawn(item.path) : fail())}
           />
         )}
 
@@ -347,7 +346,7 @@ export function Viewer({ items, startPath, show, onClose, onEdit }: { items: Fil
             onPlay={() => setPlaying(true)}
             onPause={() => setPlaying(false)}
             onVolumeChange={(e) => !e.currentTarget.muted && setSilenced(false)}
-            onError={() => kind === "video" && setFailed(true)}
+            onError={() => kind === "video" && fail()}
             onEnded={() => slideshow && (isShow || !loop) && advance()}
           />
         )}
@@ -395,6 +394,20 @@ export function Viewer({ items, startPath, show, onClose, onEdit }: { items: Fil
       </div>
     </div>
   );
+}
+
+/** A document that breaks its reader shows the usual message instead of taking the app down. */
+class Contain extends Component<{ onError: () => void; children: ReactNode }, { broken: boolean }> {
+  override state = { broken: false };
+  static getDerivedStateFromError() {
+    return { broken: true };
+  }
+  override componentDidCatch() {
+    this.props.onError();
+  }
+  override render() {
+    return this.state.broken ? null : this.props.children;
+  }
 }
 
 const togglePlay = (v: HTMLVideoElement) => void (v.paused ? v.play().catch(() => undefined) : v.pause());

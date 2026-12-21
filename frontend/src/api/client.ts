@@ -220,6 +220,49 @@ export const endpoints = {
     const buf = new Uint8Array(await res.arrayBuffer()).subarray(0, max);
     return { text: new TextDecoder("utf-8").decode(buf), truncated: res.status === 206 && total > max };
   },
+  /**
+   * Random access to a file's bytes for the in-browser readers (Office, EPUB,
+   * zip). Small files are fetched once; from big ones only the needed ranges
+   * are read, so a 5 GB zip can be listed without downloading it.
+   */
+  openBytes: async (ref: string, signal?: AbortSignal): Promise<ByteSource> => {
+    const range = async (start: number, end: number) => {
+      const res = await fetch(`/api/files/stream?${new URLSearchParams({ r: ref })}`, {
+        credentials: "same-origin",
+        headers: { range: `bytes=${start}-${end - 1}` },
+        signal,
+      });
+      if (res.status === 401) throw new ApiError("UNAUTHENTICATED", "Please sign in.", 401);
+      // Never read a body we didn't bound: 200 would be the whole file (only sent for empty ones).
+      const total = Number(res.headers.get("content-range")?.split("/")[1] ?? NaN);
+      if (res.status !== 206 || !Number.isSafeInteger(total)) {
+        void res.body?.cancel();
+        throw new ApiError("INTERNAL", "This file can't be shown.", res.status);
+      }
+      return { data: new Uint8Array(await res.arrayBuffer()), total };
+    };
+    const head = await range(0, 64 * 1024);
+    const size = head.total;
+    let known = head.data;
+    if (size > known.length && size <= 8 * 1024 * 1024) {
+      const rest = await range(known.length, size);
+      const whole = new Uint8Array(size);
+      whole.set(known);
+      whole.set(rest.data, known.length);
+      known = whole;
+    }
+    return {
+      size,
+      read: async (start, end) => {
+        const to = Math.min(end, size);
+        if (start < 0 || start >= to) return new Uint8Array(0);
+        if (to <= known.length) return known.subarray(start, to);
+        const { data } = await range(start, to);
+        if (data.length !== to - start) throw new ApiError("NETWORK", "The file didn't arrive completely.", 0);
+        return data;
+      },
+    };
+  },
   /** A whole small file, for the text editor. Refuses files longer than `max` without downloading them. */
   readFile: async (ref: string, max: number, signal?: AbortSignal): Promise<Uint8Array<ArrayBuffer>> => {
     let res: Response;
@@ -299,6 +342,11 @@ export const endpoints = {
     `/api/files/thumb?${new URLSearchParams({ r: ref, size, ...(v ? { v: String(v) } : {}) })}`,
 };
 
+/** Bytes of a file by position (`end` exclusive). */
+export interface ByteSource {
+  size: number;
+  read(start: number, end: number): Promise<Uint8Array<ArrayBuffer>>;
+}
 export interface RenameResult {
   path: string;
   status: "ok" | "renamed" | "same" | "taken" | "invalid" | "folder" | "missing" | "failed";

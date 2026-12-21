@@ -29,7 +29,8 @@ export interface OpenedText extends TextFile {
 
 /** Display hint only: DSM decides whether the save is allowed. RTF is markup that isn't meant to be edited by hand. */
 export function canEdit(item: FileItem): boolean {
-  return mediaKind(item.name, item.isDir) === "text" && ext(item.name) !== "rtf" && (item.size ?? 0) <= EDIT_MAX_BYTES && item.access?.write !== false;
+  const kind = mediaKind(item.name, item.isDir);
+  return (kind === "text" || kind === "markdown" || kind === "csv") && ext(item.name) !== "rtf" && (item.size ?? 0) <= EDIT_MAX_BYTES && item.access?.write !== false;
 }
 
 export function decodeText(bytes: Uint8Array): TextFile {

@@ -61,9 +61,17 @@ export const TEXT_EXT = new Set([
   ...["php", "pl", "lua", "r", "swift", "sql", "sh", "bash", "zsh", "ps1", "bat", "srt", "vtt", "gitignore", "dockerfile", "makefile", "nfo", "rtf", "tex"],
 ]);
 
-export function docKind(path: string): "pdf" | "text" | null {
+/**
+ * Containers the browser opens itself (TD-042): Office and EPUB files are zips
+ * read by the app's own zip reader, HEIC is decoded in a worker when DSM has no
+ * thumbnail. Sent as opaque bytes only, like the documents above.
+ */
+export const CONTAINER_EXT = new Set(["docx", "docm", "xlsx", "xlsm", "pptx", "pptm", "epub", "zip", "cbz", "heic", "heif"]);
+
+export function docKind(path: string): "pdf" | "text" | "container" | null {
   const e = extOf(path);
   if (e === "pdf") return "pdf";
+  if (CONTAINER_EXT.has(e)) return "container";
   const name = path.slice(path.lastIndexOf("/") + 1).toLowerCase();
   if (TEXT_EXT.has(e) || TEXT_EXT.has(name.replace(/^\./, ""))) return "text";
   return null;

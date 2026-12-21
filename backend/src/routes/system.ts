@@ -3,7 +3,7 @@ import { AppError } from "../errors.js";
 import type { Services } from "../app.js";
 import { DISCOVERED_APIS, SUPPORTED_VERSIONS } from "../synology/client.js";
 
-export const VERSION = "0.12.0";
+export const VERSION = "0.13.0";
 
 /**
  * Diagnostics for the setup and sign-in screens. Never reveals hostnames, IPs,

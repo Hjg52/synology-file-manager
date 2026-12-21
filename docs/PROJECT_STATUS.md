@@ -1,6 +1,6 @@
 # Project status
 
-_Last updated: 2026-12-21 (v0.12.0)_
+_Last updated: 2026-12-21 (v0.13.0)_
 
 ## Where we are
 Live on the DS223 behind Cloudflare Tunnel + Access since 2026-12-14 (sign-in, browsing, downloads, media). v0.2.0 adds the file-manager features below; they pass automated tests against the fake DSM and a browser walkthrough, but **have not yet been exercised on the real NAS**.
@@ -14,6 +14,7 @@ Live on the DS223 behind Cloudflare Tunnel + Access since 2026-12-14 (sign-in, b
 - v0.3.0: password-locked folders with an optional disguise name, unlocked until the page is reloaded (TD-019); one click opens folders and media, Shift/Ctrl/right click selects (TD-020); home screen icon and web app manifest (TD-021).
 - v0.4.0: encrypted folders (TD-022): a locked folder can be converted in two verified steps so its files are stored AES-256-GCM encrypted on the NAS; browse, view, stream, upload, rename, delete and search inside it; decrypt back; standalone recovery script `scripts/decrypt-vault.mjs`. Upload staging is now encrypted at rest.
 - v0.5.0: panic button (TD-023), PDF/text previews and audio playlists (TD-024), storage dashboard (TD-025).
+- v0.13.0 (TD-042): the viewer also opens Markdown, CSV/TSV, Word, Excel, PowerPoint (simplified, read-only), EPUB and zip listings; new audio player; HEIC works in encrypted folders. Everything is parsed in the browser. Unit-tested with hostile and damaged files and walked through in Chromium (desktop and phone size) with generated sample files; not yet on a real iPhone or the NAS, nor with a wide range of real-world Office files.
 - v0.12.0 (TD-043): pinch zoom for photos and videos inside the viewer (the page still never zooms), and slideshows of picked photos and videos with autoplay and an optional loop. Checked in Chromium with touch input at 320, 375 and 1280 px, in plain and encrypted folders, against the fake DSM; **not yet on a real iPhone or the NAS**. On the iPhone, check pinching a playing video, and that videos later in a slideshow have sound.
 - v0.10.0 (TD-041): one-click restore that recreates missing folders and never overwrites, "Restore all", an optional auto-empty timer for Recently deleted (off by default, runs while signed in), and batch rename with a live preview that skips taken names. Tested against the fake DSM; not yet on the real NAS. Check there that "deleted" dates in Recently deleted are right before switching the timer on.
 - v0.9.1 (TD-040): duplicate finder. Lists groups of identical files in a chosen folder (same size, then the NAS's MD5), leaves out locked and encrypted folders, deletes only what is picked and always keeps a copy. Tested against the fake DSM and in Chromium; not yet on the real NAS (how fast the DS223 hashes, and how DSM's Search copes with a very large folder, are unknown).
