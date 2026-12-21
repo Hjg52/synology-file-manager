@@ -1,6 +1,6 @@
 # Mobile layout: no page zoom, no sideways scrolling
 
-How the phone layout stops pinch-zoom, double-tap zoom and sideways panning, written so the same recipe can be reused in other web apps. It describes what PR #7 (v0.5.1, merge commit `728c677`, decision TD-027) added. None of that code has changed on `main` since.
+How the phone layout stops pinch-zoom, double-tap zoom and sideways panning, written so the same recipe can be reused in other web apps. It describes what PR #7 (v0.5.1, merge commit `728c677`, decision TD-027) added. All line numbers below are at `728c677`. As of v0.13.0 the viewport tag, `lib/mobile.ts` and the zoom and overflow rules are unchanged on `main`, but later work moved them to other lines in `index.css` (the `html` rule is now at line 98). v0.8.0 (TD-038) also added an `.elastic-y` rule for touch screens, so short lists keep the phone's own bounce inside the list while the page itself still doesn't bounce.
 
 Labels used below:
 - **Read:** taken straight from the code or comments at the lines given.
