@@ -33,3 +33,9 @@ export function hasThumb(name: string, isDir: boolean): boolean {
   const e = ext(name);
   return NATIVE_IMAGE.has(e) || THUMB_IMAGE.has(e) || THUMBABLE_VIDEO.has(e);
 }
+
+/** Pictures and videos: what a slideshow can be made of. */
+export function canSlideshow(i: { name: string; isDir: boolean }): boolean {
+  const k = mediaKind(i.name, i.isDir);
+  return k === "image" || k === "image-thumb" || k === "video";
+}

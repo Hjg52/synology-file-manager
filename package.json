@@ -1,7 +1,7 @@
 {
   "name": "synology-file-manager",
   "private": true,
-  "version": "0.8.0",
+  "version": "0.10.0",
   "description": "Self-hosted web file manager for Synology NAS, using DSM as the authority for identity and permissions.",
   "workspaces": [
     "backend",
