@@ -5,7 +5,7 @@ import { useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-quer
 import {
   ArrowDown, ArrowUp, Check as CheckMark, ChevronDown, ChevronLeft, ChevronRight, Clock, Copy, Download, Eye, FileArchive, FolderInput, FolderLock, FolderOpen, FolderPlus, HardDrive, Info, KeyRound, LayoutGrid, List, Lock, LockOpen, LogOut, Menu, Monitor, Moon,
   MoreHorizontal, Pencil, Play, Plus, RefreshCw, Search, Star, Sun, Trash2, Upload, X,
-  ShieldCheck, EyeOff, PieChart,
+  ShieldCheck, EyeOff, PieChart, CopyCheck,
 } from "lucide-react";
 import { ApiError, endpoints, isLocked, type FileItem, type SortBy, type SortDir } from "../api/client";
 import { useAuth } from "../lib/auth";
@@ -14,11 +14,14 @@ import { forgetSealedPaths, formatBytes, formatDate, formatDateFull, pathCrumbs,
 import { LockDialog, LockSettingsDialog, UnlockDialog } from "../components/LockDialogs";
 import { EncryptionDialog } from "../components/EncryptionDialog";
 import { StorageDialog } from "../components/StorageDialog";
+import { DuplicatesDialog, type DuplicateRun } from "../components/DuplicatesDialog";
 import { PasskeysDialog } from "../components/PasskeysDialog";
 import { DevicesDialog } from "../components/DevicesDialog";
 import { TrashDialog } from "../components/TrashDialog";
+import { BatchRenameDialog } from "../components/BatchRenameDialog";
 import { FileIcon, fileKind } from "../components/FileIcon";
 import { GridThumb, ListThumb } from "../components/Thumb";
+import { TextEditor } from "../components/TextEditor";
 import { Viewer } from "../components/Viewer";
 import { SlideshowDialog } from "../components/SlideshowDialog";
 import { canSlideshow, mediaKind } from "../lib/media";
@@ -62,7 +65,11 @@ export function BrowserPage() {
   const [viewing, setViewing] = useState<string | null>(null);
   /** A slideshow of picked items. Kept apart from the list, so a refresh doesn't disturb it. */
   const [show, setShow] = useState<{ items: FileItem[]; loop: boolean } | null>(null);
+  /** Text file open in the editor. Kept when the folder underneath changes (browser Back), so edits aren't lost. */
+  const [editing, setEditing] = useState<FileItem | null>(null);
   const [dialog, setDialog] = useState<Dialog | null>(null);
+  /** Outlives the dialog, so looking at a file in its folder doesn't lose the results. */
+  const duplicateRun = useRef<DuplicateRun | null>(null);
   const [search, setSearch] = useState<{ query: string; id: string; root: string } | null>(null);
   const [dragging, setDragging] = useState(false);
   /** Something was unlocked since the page loaded: offer "Lock all". */
@@ -77,6 +84,8 @@ export function BrowserPage() {
   const fileInput = useRef<HTMLInputElement>(null);
 
   useEffect(() => localStorage.setItem("view", view), [view]);
+  // The Recently deleted timer, if it's on, runs at most once a day while signed in (TD-041).
+  useEffect(() => void endpoints.trashAuto().catch(() => undefined), []);
   useEffect(() => {
     setFilter("");
     setCursor(null);
@@ -128,7 +137,10 @@ export function BrowserPage() {
   const lockedErr = (listing.error as ApiError | null)?.code === "LOCKED" && !listing.isFetching;
   // A history entry pointing inside a folder that is locked again: go to the top.
   useEffect(() => {
-    if (lockedErr) routerNavigate("/browse", { state: null, replace: true });
+    if (!lockedErr) return;
+    // Locked (perhaps from another device): nothing from inside stays on screen.
+    setEditing(null);
+    routerNavigate("/browse", { state: null, replace: true });
   }, [lockedErr, routerNavigate]);
 
   const total = search ? results.data?.total : path === null ? shares.data?.total : listing.data?.pages[0]?.total;
@@ -205,6 +217,7 @@ export function BrowserPage() {
 
   // --- Actions ----------------------------------------------------------------
   const refreshList = () => qc.invalidateQueries({ queryKey: ["list"] });
+  const renameItems = (list: FileItem[]) => setDialog(list.length === 1 ? { type: "rename", item: list[0]! } : { type: "batchRename", items: list });
   const downloadItems = (list: FileItem[]) => {
     if (list.length === 1 && !list[0]!.isDir) return download(list[0]!);
     navigateTo(endpoints.archiveUrl(list.map((i) => i.ref)));
@@ -280,7 +293,7 @@ export function BrowserPage() {
   // Delete deletes, F2 renames, Ctrl/Cmd+A selects all.
   useEffect(() => {
     function onKey(e: KeyboardEvent) {
-      if (viewing || show || dialog) return;
+      if (viewing || editing || show || dialog) return;
       const target = e.target as HTMLElement;
       // A ticked checkbox keeps focus but takes no text, so shortcuts still apply.
       const typing = (target.tagName === "INPUT" && (target as HTMLInputElement).type !== "checkbox") || target.tagName === "TEXTAREA";
@@ -329,14 +342,14 @@ export function BrowserPage() {
       } else if ((e.key === "Delete" || (e.key === "Backspace" && e.metaKey)) && selection.length && !atRoot) {
         e.preventDefault();
         setDialog({ type: "delete", items: selection });
-      } else if (e.key === "F2" && selection.length === 1 && !atRoot) {
+      } else if (e.key === "F2" && selection.length && !atRoot) {
         e.preventDefault();
-        setDialog({ type: "rename", item: selection[0]! });
+        renameItems(selection);
       }
     }
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [items, cursor, open, path, navigate, viewing, show, dialog, selection, atRoot, search]);
+  }, [items, cursor, open, path, navigate, viewing, editing, show, dialog, selection, atRoot, search]);
 
   useEffect(() => {
     if (!menu && !newMenu) return;
@@ -378,6 +391,7 @@ export function BrowserPage() {
     forgetSealedPaths();
     setViewing(null);
     setShow(null);
+    setEditing(null);
     setDetails(null);
     if (inLock) routerNavigate("/browse", { state: null, replace: true });
     // Names from unlocked folders shouldn't linger in memory for a quick way back.
@@ -460,6 +474,9 @@ export function BrowserPage() {
           </Link>
           <button className={`${navCls(false)} w-full`} onClick={() => (setNavOpen(false), setDialog({ type: "storage" }))}>
             <PieChart size={16} strokeWidth={1.75} aria-hidden /> Storage
+          </button>
+          <button className={`${navCls(false)} w-full`} onClick={() => (setNavOpen(false), setDialog({ type: "duplicates" }))}>
+            <CopyCheck size={16} strokeWidth={1.75} aria-hidden /> Find duplicates
           </button>
           <button className={`${navCls(false)} w-full`} onClick={() => (setNavOpen(false), setDialog({ type: "trash" }))}>
             <Trash2 size={16} strokeWidth={1.75} aria-hidden /> Recently deleted
@@ -740,7 +757,7 @@ export function BrowserPage() {
                 onDownload={() => downloadItems(selection)}
                 onCopy={() => setDialog({ type: "transfer", mode: "copy", items: selection })}
                 onMove={() => setDialog({ type: "transfer", mode: "move", items: selection })}
-                onRename={selection.length === 1 ? () => setDialog({ type: "rename", item: selection[0]! }) : undefined}
+                onRename={() => renameItems(selection)}
                 onDelete={() => setDialog({ type: "delete", items: selection })}
               />
             )}
@@ -781,7 +798,7 @@ export function BrowserPage() {
           onDownload={() => downloadItems(menu.items)}
           detailsOpen={menu.items.length === 1 && details?.path === menu.items[0]!.path}
           onDetails={() => toggleDetails(menu.items[0]!)}
-          onRename={() => setDialog({ type: "rename", item: menu.items[0]! })}
+          onRename={() => renameItems(menu.items)}
           onCopy={() => setDialog({ type: "transfer", mode: "copy", items: menu.items })}
           onMove={() => setDialog({ type: "transfer", mode: "move", items: menu.items })}
           onDelete={() => setDialog({ type: "delete", items: menu.items })}
@@ -830,6 +847,16 @@ export function BrowserPage() {
           }}
         />
       )}
+      {dialog?.type === "batchRename" && (
+        <BatchRenameDialog
+          items={dialog.items}
+          onRenamed={() => {
+            clearSelection();
+            if (search) void results.refetch();
+          }}
+          onClose={() => setDialog(null)}
+        />
+      )}
       {dialog?.type === "delete" && (
         <ConfirmDialog
           title={dialog.items.length === 1 ? `Delete ${dialog.items[0]!.isDir ? "folder" : "file"}?` : `Delete ${dialog.items.length} items?`}
@@ -846,7 +873,7 @@ export function BrowserPage() {
           ) : (
             <p>{dialog.items.length} items, including everything inside any folders, will be deleted from your NAS.</p>
           )}
-          <p className="mt-2">If the shared folder has a Recycle Bin enabled in DSM, deleted items can be restored from there.</p>
+          <p className="mt-2">If the shared folder has a Recycle Bin enabled in DSM, you can restore deleted items from Recently deleted.</p>
         </ConfirmDialog>
       )}
       {dialog?.type === "transfer" && (
@@ -889,6 +916,18 @@ export function BrowserPage() {
           }}
         />
       )}
+      {dialog?.type === "duplicates" && (
+        <DuplicatesDialog
+          start={path}
+          run={duplicateRun}
+          onClose={() => setDialog(null)}
+          onShowFolder={(p) => {
+            setDialog(null);
+            // Sealed, as above.
+            navigate(p, true);
+          }}
+        />
+      )}
       {dialog?.type === "encryption" && <EncryptionDialog item={dialog.item} onChanged={afterLockChange} onClose={() => setDialog(null)} />}
 
       {dialog?.type === "slideshow" && (
@@ -906,7 +945,19 @@ export function BrowserPage() {
         />
       )}
       {show && <Viewer items={show.items} startPath={show.items[0]!.path} show={show} onClose={() => setShow(null)} />}
-      {viewing && viewable.length > 0 && <Viewer items={viewable} startPath={viewing} onClose={() => setViewing(null)} />}
+      {viewing && viewable.length > 0 && <Viewer items={viewable} startPath={viewing} onClose={() => setViewing(null)} onEdit={(i) => (setViewing(null), setEditing(i))} />}
+      {editing && (
+        <TextEditor
+          key={editing.path}
+          item={editing}
+          onSaved={() => void refreshList()}
+          onClose={() => {
+            // Back to the preview, if that file is still in the folder on screen.
+            if (viewable.some((i) => i.path === editing.path)) setViewing(editing.path);
+            setEditing(null);
+          }}
+        />
+      )}
       <ActivityPanel lifted={canWrite || selection.length > 0} />
     </div>
   );
@@ -915,6 +966,7 @@ export function BrowserPage() {
 type Dialog =
   | { type: "newFolder" }
   | { type: "rename"; item: FileItem }
+  | { type: "batchRename"; items: FileItem[] }
   | { type: "delete"; items: FileItem[] }
   | { type: "transfer"; mode: "copy" | "move"; items: FileItem[] }
   | { type: "slideshow"; items: FileItem[]; skipped: number }
@@ -924,6 +976,7 @@ type Dialog =
   | { type: "lockSettings"; item: FileItem }
   | { type: "encryption"; item: FileItem }
   | { type: "storage" }
+  | { type: "duplicates" }
   | { type: "trash" };
 
 const MENU_BTN = "press flex w-full items-center gap-2.5 rounded-md px-2.5 py-1.5 text-left text-[13px] text-ink pointer-coarse:min-h-11 hover:bg-surface-2 disabled:opacity-40";
@@ -998,7 +1051,7 @@ function SelectionBar(p: {
   onDownload: () => void;
   onCopy: () => void;
   onMove: () => void;
-  onRename?: () => void;
+  onRename: () => void;
   onDelete: () => void;
 }) {
   const actions = [
@@ -1009,7 +1062,7 @@ function SelectionBar(p: {
       : [
           { label: "Copy to", icon: Copy, run: p.onCopy },
           { label: "Move to", icon: FolderInput, run: p.onMove },
-          ...(p.onRename ? [{ label: "Rename", icon: Pencil, run: p.onRename }] : []),
+          { label: "Rename", icon: Pencil, run: p.onRename },
           { label: "Delete", icon: Trash2, run: p.onDelete, danger: true },
         ]),
   ];
@@ -1441,11 +1494,9 @@ function ContextMenu(p: {
         {!p.readOnly && (
           <>
             {rule}
-            {one && (
-              <button role="menuitem" className={MENU_BTN} onClick={p.onRename}>
-                <Pencil size={15} /> Rename
-              </button>
-            )}
+            <button role="menuitem" className={MENU_BTN} onClick={p.onRename}>
+              <Pencil size={15} /> {one ? "Rename" : `Rename ${p.items.length} items…`}
+            </button>
             <button role="menuitem" className={MENU_BTN} onClick={p.onCopy}>
               <Copy size={15} /> Copy to…
             </button>

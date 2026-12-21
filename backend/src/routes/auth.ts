@@ -313,6 +313,7 @@ export const authRoutes =
       const session = req.appSession!;
       await s.sessions!.destroy(session.id);
       s.tasks.dropOwner(session.id);
+      s.duplicates?.dropOwner(session.id);
       s.locks.lockAll(session.id);
       await s.uploads?.dropOwner(session.id);
       await s.dsm!.logout(session.dsm);
@@ -329,6 +330,7 @@ export const authRoutes =
       s.vaults?.stop(locks.map((l) => l.vaultId));
       const ended = await s.sessions!.destroyAllFor(session.username);
       s.tasks.dropOwner(session.id);
+      s.duplicates?.dropUser(session.username);
       s.locks.lockAll(session.id);
       // Unfinished uploads of every session of this account (they could otherwise be resumed).
       await s.uploads?.dropUser(session.username);
@@ -352,6 +354,7 @@ export const authRoutes =
       s.vaults?.stop(locks.map((l) => l.vaultId));
       const ended = await s.sessions!.destroyAllFor(session.username);
       s.tasks.dropOwner(session.id);
+      s.duplicates?.dropUser(session.username);
       await s.uploads?.dropUser(session.username);
       for (const dsm of ended) if (dsm) void s.dsm!.logout(dsm, { force: true });
       clearSessionCookie(reply, s.cookieName, s.config.COOKIE_SECURE);

@@ -1,11 +1,12 @@
 import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
-import { ChevronLeft, ChevronRight, Download, ListMusic, Loader2, Pause, Play, Repeat, VolumeX, WrapText, X, ZoomOut } from "lucide-react";
+import { ChevronLeft, ChevronRight, Download, ListMusic, Loader2, Pause, Pencil, Play, Repeat, VolumeX, WrapText, X, ZoomOut } from "lucide-react";
 import { endpoints, type FileItem } from "../api/client";
 import { mediaKind } from "../lib/media";
 import { pulse, rubberBand } from "../lib/motion";
 import { IconSwap } from "./motion";
 import { attachZoom, type Zoom } from "../lib/zoom";
 import { keepScreenOn } from "../lib/wakeLock";
+import { canEdit } from "../lib/textFile";
 
 const SLIDE_MS = 5000;
 const TEXT_MAX = 512 * 1024;
@@ -23,7 +24,7 @@ const PdfView = lazy(() => import("./PdfView"));
  * Media streams from the NAS through /api/files/stream (seekable), never
  * downloaded in full first.
  */
-export function Viewer({ items, startPath, show, onClose }: { items: FileItem[]; startPath: string; show?: { loop: boolean }; onClose: () => void }) {
+export function Viewer({ items, startPath, show, onClose, onEdit }: { items: FileItem[]; startPath: string; show?: { loop: boolean }; onClose: () => void; onEdit?: (item: FileItem) => void }) {
   const [index, setIndex] = useState(() => Math.max(0, items.findIndex((i) => i.path === startPath)));
   const [loop, setLoop] = useState(() => (show ? show.loop : localStorage.getItem("viewer.loop") === "1"));
   const [slideshow, setSlideshow] = useState(Boolean(show));
@@ -251,6 +252,11 @@ export function Viewer({ items, startPath, show, onClose }: { items: FileItem[];
           <button className={`${btn} ${slideshow ? on : ""}`} aria-pressed={slideshow} onClick={(e) => (pulse(e.currentTarget), toggleSlideshow())} title={show ? "Play or pause the slideshow (S)" : "Play everything in this folder, on repeat (S)"}>
             <IconSwap show={slideshow ? "pause" : "play"} icons={{ pause: <Pause size={16} />, play: <Play size={16} /> }} />
             <span className="hidden sm:inline">Slideshow</span>
+          </button>
+        )}
+        {onEdit && canEdit(item) && (
+          <button className={btn} onClick={() => onEdit(item)} title="Edit this file">
+            <Pencil size={16} /> Edit
           </button>
         )}
         <a className={btn} href={endpoints.downloadUrl(item.ref)} title="Download">
