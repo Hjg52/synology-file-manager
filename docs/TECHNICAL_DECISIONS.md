@@ -199,7 +199,7 @@ Harry asked for ten interaction principles to be applied without changing the lo
 - **Progressive loading.** The next page is requested 800px before the end of the list; after a failed page only the button retries. Changing the sort keeps the current rows, only within the same folder. "Lock all" also drops cached listings that aren't on screen.
 - **Fewer choices at once.** Account actions fold under the user name, lock settings under "Lock options"; Lock now, Lock all and panic stay one tap away.
 
-### TD-040 Duplicate finder (2026-12-21, v0.9.0)
+### TD-040 Duplicate finder (2026-12-21, v0.9.1)
 Harry asked for a way to find duplicate files. "Find duplicates" in the sidebar checks one folder and everything below it.
 - **How files are compared.** DSM's Search lists every file over 0 bytes, sorted by size. A file whose size is unique can't have a duplicate and is never read. Files that share a size are hashed by the NAS (`SYNO.FileStation.MD5`), so nothing is downloaded. Real duplicates are read in full once each: that is the cost of being sure. Names and dates don't count. MD5 is what DSM offers; it is reliable against accidental matches, though someone could craft two different files with the same MD5 on purpose.
 - **Kind to a DS223.** Biggest sizes first, files of 64 MiB and up one at a time, smaller ones three at a time. One check per session, three on the whole NAS. At most 150,000 files per check (memory); beyond that the biggest are checked and the dialog says so.
