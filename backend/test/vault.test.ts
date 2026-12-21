@@ -94,6 +94,17 @@ describe("encrypted folders", () => {
     expect(nasDump()).not.toContain(big.subarray(1000, 1040).toString("latin1"));
   });
 
+  it("checks for duplicate names against the decrypted index, not the encrypted files", async () => {
+    const id = await setup();
+    await encryptFully(id);
+    const blob = nasNames("/home/Notes").find((n) => /^[0-9a-f]{24}\.sfm$/.test(n))!;
+    const r = await call("POST", "/api/files/uploads/check", { dest: "/home/Notes", names: ["photo.jpg", "Tax", "new.jpg", ".sfm-vault", blob] });
+    expect(r.json()).toEqual({ existing: ["file", "folder", null, null, null] });
+    expect((await call("POST", "/api/files/uploads", { dest: "/home/Notes/Tax", name: "return 2024.pdf", size: 1 })).statusCode).toBe(409);
+    await call("POST", `/api/files/locks/${id}/lock`, {});
+    expect((await call("POST", "/api/files/uploads/check", { dest: "/home/Notes", names: ["photo.jpg"] })).statusCode).toBe(423);
+  });
+
   it("browses, downloads, streams ranges, uploads, renames, makes folders, searches and deletes inside", async () => {
     const id = await setup();
     await encryptFully(id);

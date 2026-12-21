@@ -26,6 +26,10 @@ export type ErrorCode =
   | "INVALID_PATH"
   | "CONFLICT"
   | "CHANGED"
+  /** An upload's name is already taken by a file; nothing was sent yet (TD-035). */
+  | "EXISTS"
+  /** As EXISTS, but by a folder, which a file can't replace. */
+  | "EXISTS_FOLDER"
   | "LOCKED"
   | "BUSY"
   | "INTERNAL";
@@ -54,6 +58,8 @@ const STATUS: Record<ErrorCode, number> = {
   INVALID_PATH: 400,
   CONFLICT: 409,
   CHANGED: 409,
+  EXISTS: 409,
+  EXISTS_FOLDER: 409,
   LOCKED: 423,
   BUSY: 503,
   INTERNAL: 500,

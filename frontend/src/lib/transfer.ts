@@ -95,6 +95,15 @@ export async function prepareChunk(blob: Blob, opts: { tryGzip: boolean }): Prom
   return { data: bytes, length: bytes.length, sha256, saved: 0 };
 }
 
+/** "photo.jpg", 2 -> "photo-2.jpg". Shortened if needed to fit the NAS's 255-byte limit. */
+export function numberedName(name: string, n: number): string {
+  const ext = /^.+?(\.tar\.[^.]+)$/i.exec(name)?.[1] ?? /^.+(\.[^.]+)$/.exec(name)?.[1] ?? "";
+  const stem = Array.from(name.slice(0, name.length - ext.length));
+  const build = () => `${stem.join("")}-${n}${ext}`;
+  while (stem.length > 1 && new TextEncoder().encode(build()).length > 255) stem.pop();
+  return build();
+}
+
 /** Whether a failed chunk is worth sending again. */
 export function isRetryable(e: unknown): boolean {
   if ((e as Error)?.name === "AbortError") return false;
