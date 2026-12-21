@@ -97,10 +97,16 @@ function Row({ a, onDismiss }: { a: Activity; onDismiss: () => void }) {
             {status}
             {a.detail && !bad && a.state !== "done" && !a.transfer ? `, ${a.detail}` : ""}
           </p>
+          {(a.replace || a.addAsWell) && (
+            <div className="-ml-2 mt-1 flex gap-1">
+              {a.replace && <Choice label="Replace" title={a.title} onClick={a.replace} />}
+              {a.addAsWell && <Choice label="Add as well" title={a.title} onClick={a.addAsWell} />}
+            </div>
+          )}
         </div>
         {a.retry && (
           <button className="press inline-flex shrink-0 items-center justify-center rounded-md px-2 py-1 text-xs font-medium text-accent pointer-coarse:h-11 pointer-coarse:min-w-11 hover:bg-accent-soft" onClick={a.retry}>
-            {a.state === "conflict" ? "Replace" : <RotateCcw size={14} aria-label="Retry" />}
+            <RotateCcw size={14} aria-label="Retry" />
           </button>
         )}
         {a.cancel ? (
@@ -121,5 +127,13 @@ function Row({ a, onDismiss }: { a: Activity; onDismiss: () => void }) {
         </div>
       )}
     </li>
+  );
+}
+
+function Choice({ label, title, onClick }: { label: string; title: string; onClick: () => void }) {
+  return (
+    <button className="press rounded-md px-2 py-1 text-xs font-medium text-accent pointer-coarse:min-h-11 hover:bg-accent-soft" aria-label={`${label}: ${title}`} onClick={onClick}>
+      {label}
+    </button>
   );
 }
