@@ -215,12 +215,13 @@ export function ActivityProvider({ children }: { children: ReactNode }) {
             return patch(key, { state: "cancelled", transfer: undefined, cancel: undefined });
           }
           const err = e as ApiError;
-          if (err.code === "CONFLICT" && !overwrite && err.status !== 409) {
+          // EXISTS: found before sending. CONFLICT: it appeared on the NAS while this file was uploading.
+          if (!overwrite && (err.code === "EXISTS" || (err.code === "CONFLICT" && err.status !== 409))) {
             return patch(key, {
               state: "conflict",
               transfer: undefined,
               cancel: undefined,
-              error: "A file with this name already exists.",
+              error: err.code === "EXISTS" ? duplicateNote : "A file with this name appeared here during the upload.",
               retry: () => startUpload(key, dest, file, true),
             });
           }
@@ -235,13 +236,33 @@ export function ActivityProvider({ children }: { children: ReactNode }) {
 
   const upload = useCallback(
     (dest: string, files: File[]) => {
-      for (const f of files) {
-        const key = nextKey();
-        add({ key, kind: "upload", title: f.name, detail: `to ${dest}`, state: "queued", progress: 0 });
-        startUpload(key, dest, f, false);
+      const cancelled = new Set<string>();
+      const batch = files.map((file) => ({ key: nextKey(), file }));
+      for (const { key, file } of batch) {
+        const cancel = () => {
+          cancelled.add(key);
+          patch(key, { state: "cancelled", cancel: undefined });
+        };
+        add({ key, kind: "upload", title: file.name, detail: `to ${dest}`, state: "queued", progress: 0, cancel });
       }
+      // Look for duplicates before sending anything, so Replace is asked first.
+      void (async () => {
+        for (let i = 0; i < batch.length; i += CHECK_NAMES_MAX) {
+          const part = batch.slice(i, i + CHECK_NAMES_MAX);
+          const names = part.map((p) => p.file.name);
+          // If this fails, carry on: the server checks each file again as it starts.
+          const found = await withRetry(() => endpoints.uploadCheck({ dest, names }), new AbortController().signal).catch(() => null);
+          part.forEach(({ key, file }, n) => {
+            if (cancelled.has(key)) return;
+            const kind = found?.existing[n];
+            if (kind === "file") patch(key, { state: "conflict", cancel: undefined, error: duplicateNote, retry: () => startUpload(key, dest, file, true) });
+            else if (kind === "folder") patch(key, { state: "error", cancel: undefined, error: "A folder with this name already exists here." });
+            else startUpload(key, dest, file, false);
+          });
+        }
+      })();
     },
-    [add, startUpload],
+    [add, patch, startUpload],
   );
 
   const runTask = useCallback(
@@ -304,6 +325,10 @@ export function ActivityProvider({ children }: { children: ReactNode }) {
   const value = useMemo(() => ({ items, busy, upload, runTask, dismiss, clearFinished }), [items, busy, upload, runTask, dismiss, clearFinished]);
   return <ActivityContext.Provider value={value}>{children}</ActivityContext.Provider>;
 }
+
+/** Names per duplicate check (the server's limit). */
+const CHECK_NAMES_MAX = 200;
+const duplicateNote = "A file with this name already exists here. Nothing has been uploaded yet.";
 
 /** Shown on an upload while a chunk waits to be resent: a connection problem, not a sign-in problem. */
 export const retryNote = "connection problem, retrying…";

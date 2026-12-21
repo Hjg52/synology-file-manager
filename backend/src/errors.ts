@@ -25,6 +25,8 @@ export type ErrorCode =
   | "INVALID_REQUEST"
   | "INVALID_PATH"
   | "CONFLICT"
+  /** An upload's name is already taken by a file; nothing was sent yet (TD-035). */
+  | "EXISTS"
   | "LOCKED"
   | "BUSY"
   | "INTERNAL";
@@ -52,6 +54,7 @@ const STATUS: Record<ErrorCode, number> = {
   INVALID_REQUEST: 400,
   INVALID_PATH: 400,
   CONFLICT: 409,
+  EXISTS: 409,
   LOCKED: 423,
   BUSY: 503,
   INTERNAL: 500,

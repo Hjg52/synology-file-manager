@@ -195,14 +195,54 @@ describe("file operations", () => {
       expect(h.dsm.find("/home/lost-reply.txt")?.size).toBe(120);
     });
 
-    it("surfaces DSM's verdict: permission denied and name conflicts", async () => {
+    it("surfaces DSM's verdict on permissions, and replaces a file only when asked to", async () => {
       const denied = await upload(bob, "/docs", "x.txt", Buffer.from("x"));
       expect(denied.json()).toMatchObject({ state: "error", error: { code: "FORBIDDEN" } });
-      const clash = await upload(alice, "/home", "todo.txt", Buffer.from("new"));
-      expect(clash.json()).toMatchObject({ state: "error", error: { code: "CONFLICT" } });
       const over = await upload(alice, "/home", "todo.txt", Buffer.from("new"), true);
       expect(over.json()).toMatchObject({ state: "done" });
       expect(h.dsm.find("/home/todo.txt")?.content).toBe("new");
+    });
+
+    it("refuses a duplicate name before any data is sent", async () => {
+      const before = h.dsm.find("/home/todo.txt")?.content;
+      const file = await call(alice, "POST", "/api/files/uploads", { dest: "/home", name: "todo.txt", size: 3 });
+      expect(file.statusCode).toBe(409);
+      expect(file.json()).toMatchObject({ error: { code: "EXISTS" } });
+      const folder = await call(alice, "POST", "/api/files/uploads", { dest: "/home", name: "Notes", size: 3 });
+      expect(folder.statusCode).toBe(400);
+      expect(readdirSync(staging)).toEqual([]);
+      expect(h.dsm.find("/home/todo.txt")?.content).toBe(before);
+    });
+
+    it("doesn't overwrite a file that appears on the NAS while the upload is running", async () => {
+      const c = await call(alice, "POST", "/api/files/uploads", { dest: "/home", name: "late.txt", size: 3 });
+      const { id } = c.json() as { id: string };
+      await putChunk(alice, id, 0, Buffer.from("new"));
+      h.dsm.tree["/home"]!.push({ name: "late.txt", isdir: false, size: 5, content: "first" });
+      await call(alice, "POST", `/api/files/uploads/${id}/complete`);
+      await h.services.uploads!.settled();
+      expect((await call(alice, "GET", `/api/files/uploads/${id}`)).json()).toMatchObject({ state: "error", error: { code: "CONFLICT" } });
+      expect(h.dsm.find("/home/late.txt")?.content).toBe("first");
+    });
+
+    it("checks many names at once, in the order given, with the user's own DSM session", async () => {
+      const r = await call(alice, "POST", "/api/files/uploads/check", { dest: "/home", names: ["new.txt", "todo.txt", "Notes"] });
+      expect(r.statusCode, r.body).toBe(200);
+      expect(r.json()).toEqual({ existing: [null, "file", "folder"] });
+      const infos = h.dsm.requests.filter((q) => q.params.get("method") === "getinfo");
+      expect(infos).toHaveLength(1);
+      expect(infos[0]!.params.get("_sid")).toBe(h.dsm.sidFor("alice"));
+    });
+
+    it("tells a user nothing about names in a folder DSM doesn't let them see", async () => {
+      const r = await call(bob, "POST", "/api/files/uploads/check", { dest: "/docs", names: ["report.pdf", "nothing.pdf"] });
+      expect(r.json()).toEqual({ existing: [null, null] });
+    });
+
+    it("validates the names and folder it is asked to check", async () => {
+      for (const body of [{ dest: "/home/../docs", names: ["a"] }, { dest: "/home", names: ["../docs/report.pdf"] }, { dest: "/home", names: [] }, { dest: "/home", names: Array(201).fill("a") }]) {
+        expect((await call(alice, "POST", "/api/files/uploads/check", body)).statusCode).toBe(400);
+      }
     });
 
     it("accepts chunks far larger than the JSON body limit", async () => {
