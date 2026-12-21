@@ -10,6 +10,7 @@ const KINDS: Record<string, Kind> = {
   video: { icon: FileVideo, color: "#e11d48", label: "Video" },
   audio: { icon: FileAudio, color: "#d97706", label: "Audio" },
   pdf: { icon: BookOpen, color: "#dc2626", label: "PDF document" },
+  book: { icon: BookOpen, color: "#0d9488", label: "Book" },
   doc: { icon: FileText, color: "#2563eb", label: "Document" },
   sheet: { icon: FileSpreadsheet, color: "#16a34a", label: "Spreadsheet" },
   slides: { icon: Presentation, color: "#ea580c", label: "Presentation" },
@@ -26,13 +27,14 @@ add("image", "jpg jpeg png gif webp heic heif bmp tif tiff svg raw cr2 cr3 nef a
 add("video", "mp4 mkv mov avi wmv m4v webm mpg mpeg ts m2ts 3gp");
 add("audio", "mp3 flac wav aac m4a ogg opus wma aiff alac");
 add("pdf", "pdf");
-add("doc", "doc docx odt rtf pages");
-add("sheet", "xls xlsx ods csv numbers");
-add("slides", "ppt pptx odp key");
-add("archive", "zip rar 7z tar gz tgz bz2 xz zst");
+add("book", "epub");
+add("doc", "doc docx docm odt rtf pages");
+add("sheet", "xls xlsx xlsm ods csv tsv numbers");
+add("slides", "ppt pptx pptm odp key");
+add("archive", "zip cbz rar 7z tar gz tgz bz2 xz zst");
 add("code", "js ts tsx jsx json py rb go rs java c cpp h cs php html css scss sh yml yaml toml xml sql");
 add("disk", "iso img dmg vhd vmdk");
-add("text", "txt md log ini conf nfo");
+add("text", "txt md markdown log ini conf nfo");
 
 export function fileKind(name: string, isDir: boolean): Kind {
   if (isDir) return { icon: Folder, color: "var(--accent)", label: "Folder" };

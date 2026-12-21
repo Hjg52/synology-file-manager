@@ -66,9 +66,26 @@ describe("media streaming and thumbnails", () => {
     expect(part.body).toBe("buy");
   });
 
+  it("sends Office, EPUB, zip and HEIC files only as opaque attachments, with ranges, and only to people DSM allows", async () => {
+    const names = ["a.docx", "a.docm", "a.xlsx", "a.xlsm", "a.pptx", "a.pptm", "a.epub", "a.zip", "a.cbz", "a.heic", "a.heif"];
+    for (const name of names) h.dsm.tree["/media"]!.push({ name, isdir: false, size: 6, content: "PK\u0003\u0004zz" });
+    for (const name of names) {
+      const url = `/api/files/stream?path=${encodeURIComponent(`/media/${name}`)}`;
+      const res = await get(url, alice, { range: "bytes=0-1" });
+      expect(res.statusCode, name).toBe(206);
+      expect(res.body, name).toBe("PK");
+      expect(res.headers["content-range"], name).toBe("bytes 0-1/6");
+      expect(res.headers["content-type"], name).toBe("application/octet-stream");
+      expect(res.headers["content-disposition"], name).toMatch(/^attachment;/);
+      expect(res.headers["content-security-policy"], name).toBe("sandbox; default-src 'none'");
+      expect(res.headers["cache-control"], name).toBe("no-store");
+      expect((await get(url, bob)).statusCode, name).toBe(403);
+    }
+  });
+
   it("refuses unknown types", async () => {
-    h.dsm.tree["/home"]!.push({ name: "setup.exe", isdir: false, size: 2, content: "MZ" }, { name: "Letter.docx", isdir: false, size: 2, content: "PK" });
-    for (const p of ["/home/setup.exe", "/home/Letter.docx"]) {
+    h.dsm.tree["/home"]!.push({ name: "setup.exe", isdir: false, size: 2, content: "MZ" }, { name: "Letter.doc", isdir: false, size: 2, content: "PK" }, { name: "backup.7z", isdir: false, size: 2, content: "7z" });
+    for (const p of ["/home/setup.exe", "/home/Letter.doc", "/home/backup.7z"]) {
       expect((await get(`/api/files/stream?path=${encodeURIComponent(p)}`, alice)).statusCode, p).toBe(400);
     }
   });
