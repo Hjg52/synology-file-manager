@@ -25,6 +25,7 @@ export type ErrorCode =
   | "INVALID_REQUEST"
   | "INVALID_PATH"
   | "CONFLICT"
+  | "CHANGED"
   | "LOCKED"
   | "BUSY"
   | "INTERNAL";
@@ -52,6 +53,7 @@ const STATUS: Record<ErrorCode, number> = {
   INVALID_REQUEST: 400,
   INVALID_PATH: 400,
   CONFLICT: 409,
+  CHANGED: 409,
   LOCKED: 423,
   BUSY: 503,
   INTERNAL: 500,
@@ -71,3 +73,7 @@ export class AppError extends Error {
     this.dsmCode = opts.dsmCode;
   }
 }
+
+/** The file being saved is no longer the version that was opened (text editor, TD-039). */
+export const changedError = (exists: boolean) =>
+  new AppError("CHANGED", exists ? "This file was changed on the NAS after you opened it." : "This file is no longer on the NAS. It was moved, renamed or deleted after you opened it.");

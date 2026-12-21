@@ -33,6 +33,10 @@ const UploadCreate = z.object({
   size: z.number().int().min(0).max(2 ** 50),
   mtime: z.number().int().min(0).max(4_102_444_800_000).optional(),
   overwrite: z.boolean().default(false),
+  /** Text editor (TD-039): only replace the file if the NAS copy still has this SHA-256; otherwise fail with CHANGED. */
+  expectSha256: z.string().regex(/^[0-9a-f]{64}$/, "Invalid file version.").optional(),
+  /** false: always start from nothing and never offer this upload for resuming. */
+  resume: z.boolean().default(true),
 });
 const ChunkQuery = z.object({ offset: z.coerce.number().int().min(0).max(2 ** 50) });
 const ChunkHeaders = z.object({
@@ -270,16 +274,19 @@ export const opsRoutes =
     app.post("/uploads/:id/complete", async (req) => {
       const { id } = IdParam.parse(req.params);
       const cur = s.uploads!.status(id, req.appSession!.id);
+      // Locked since the upload began: without its key an encrypted folder would
+      // look like a plain one here, and the file would land on the NAS in the clear.
+      await guardPath(s, req, cur.dest);
       const v = await vaultAt(s, req, cur.dest);
       const dsm = dsmOf(req);
       // Into an encrypted folder: encrypt while pushing, then add it to the index.
       const fk = v ? Buffer.from(v.fk) : null;
       const push = v && fk
-        ? async (staged: { name: string; size: number; mtime?: number; overwrite: boolean; open: () => import("node:stream").Readable }) => {
+        ? async (staged: { name: string; size: number; mtime?: number; overwrite: boolean; expectSha256?: string; open: () => import("node:stream").Readable }) => {
             const blob = await s.vaults!.putBlob(dsm, v.lock, fk, staged.size, async () => staged.open());
             const rel = v.rel ? `${v.rel}/${staged.name}` : staged.name;
             try {
-              const old = await s.vaults!.addFile(dsm, v.lock, fk, rel, blob, staged.size, staged.mtime, staged.overwrite);
+              const old = await s.vaults!.addFile(dsm, v.lock, fk, rel, blob, staged.size, staged.mtime, staged.overwrite, staged.expectSha256);
               if (old.length) await files().deleteStart(dsm, old).catch(() => undefined);
             } catch (e) {
               await files().deleteStart(dsm, [`${v.lock.path}/${blob.id}.sfm`]).catch(() => undefined);
