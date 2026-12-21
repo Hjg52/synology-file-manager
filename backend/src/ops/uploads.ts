@@ -7,7 +7,6 @@ import { pipeline } from "node:stream/promises";
 import { createGunzip } from "node:zlib";
 import type { Logger } from "pino";
 import { AppError } from "../errors.js";
-import { Semaphore } from "../security/media.js";
 import type { DsmSession } from "../synology/client.js";
 import { safeErr } from "../synology/client.js";
 import type { FileStation } from "../synology/filestation.js";
@@ -37,10 +36,45 @@ export const CHUNK_BODY_LIMIT = CHUNK_SIZE + 1024 * 1024;
 /** Chunks of one upload being written at the same time. */
 export const PARALLEL_CHUNKS = 4;
 const FREE_SPACE_HEADROOM = 512 * 1024 * 1024;
-const MAX_ACTIVE_PER_SESSION = 8;
+/** Uploads of one session still receiving data, and in all (receiving, saving or verifying). */
+const MAX_RECEIVING_PER_SESSION = 16;
+const MAX_ACTIVE_PER_SESSION = 32;
 const STALE_RECEIVING_MS = 6 * 3_600_000;
 const KEEP_FINISHED_MS = 30 * 60_000;
 const PUSH_ATTEMPTS = 3;
+/**
+ * Saving to the NAS adapts to file size (TD-037): up to PUSH_CAPACITY small
+ * files at once (they mostly wait on DSM round trips), large files count
+ * double so at most two stream into the DS223 together.
+ */
+const PUSH_CAPACITY = 4;
+const LARGE_PUSH_BYTES = 64 * 1024 * 1024;
+export const pushWeight = (size: number): number => (size >= LARGE_PUSH_BYTES ? 2 : 1);
+
+/** First-come, first-served gate where each job takes `weight` of `capacity`. */
+export class WeightedGate {
+  private used = 0;
+  private readonly waiting: { weight: number; go: () => void }[] = [];
+  constructor(private readonly capacity: number) {}
+
+  async run<T>(weight: number, fn: () => Promise<T>): Promise<T> {
+    const w = Math.min(Math.max(1, weight), this.capacity);
+    if (this.waiting.length || this.used + w > this.capacity) {
+      await new Promise<void>((go) => this.waiting.push({ weight: w, go }));
+    } else this.used += w;
+    try {
+      return await fn();
+    } finally {
+      this.used -= w;
+      // Wake waiters strictly in order, so a large file isn't starved by small ones.
+      while (this.waiting.length && this.used + this.waiting[0]!.weight <= this.capacity) {
+        const next = this.waiting.shift()!;
+        this.used += next.weight;
+        next.go();
+      }
+    }
+  }
+}
 
 export type UploadState = "receiving" | "pushing" | "verifying" | "done" | "error";
 export type VerifyMode = "md5" | "size" | "off";
@@ -132,7 +166,7 @@ export interface UploadOptions {
 
 export class UploadManager {
   private readonly uploads = new Map<string, Upload>();
-  private readonly pushGate: Semaphore;
+  private readonly pushGate: WeightedGate;
   private readonly now: () => number;
   private readonly log: Logger;
   private readonly chunkSize: number;
@@ -144,7 +178,7 @@ export class UploadManager {
     logger: Logger,
     private readonly opts: UploadOptions,
   ) {
-    this.pushGate = new Semaphore(opts.pushConcurrency ?? 2);
+    this.pushGate = new WeightedGate(opts.pushConcurrency ?? PUSH_CAPACITY);
     this.now = opts.now ?? Date.now;
     this.log = logger.child({ module: "uploads" });
     this.chunkSize = opts.chunkSize ?? CHUNK_SIZE;
@@ -182,7 +216,7 @@ export class UploadManager {
       return view(resumable, true);
     }
     const active = [...this.uploads.values()].filter((u) => u.owner === owner && (u.state === "receiving" || u.state === "pushing" || u.state === "verifying"));
-    if (active.length >= MAX_ACTIVE_PER_SESSION) throw new AppError("BUSY", "Too many uploads in progress. Wait for some to finish.");
+    if (active.length >= MAX_ACTIVE_PER_SESSION || active.filter((u) => u.state === "receiving").length >= MAX_RECEIVING_PER_SESSION) throw new AppError("BUSY", "Too many uploads in progress. Wait for some to finish.");
     const reserved = [...this.uploads.values()].filter((u) => u.state === "receiving" || u.state === "pushing").reduce((n, u) => n + u.size, 0);
     const fs = await statfs(this.opts.dir);
     const free = Number(fs.bavail) * Number(fs.bsize);
@@ -305,7 +339,7 @@ export class UploadManager {
     };
     const staged: StagedUpload = { dest: u.dest, name: u.name, size: u.size, mtime: u.mtime, overwrite: u.overwrite, open };
     const p = this.pushGate
-      .run(async () => {
+      .run(pushWeight(u.size), async () => {
         if (push) {
           await push(staged);
           u.verified = "none"; // encrypted folders check their own data (authenticated encryption)

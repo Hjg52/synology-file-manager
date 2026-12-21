@@ -8,8 +8,35 @@ import { ApiError, type ChunkBody } from "../api/client";
 
 /** Chunks of one file in flight at once. */
 export const CHUNKS_PER_FILE = 3;
-/** Files uploading at once. */
-export const FILES_AT_ONCE = 2;
+/**
+ * How many files send at once adapts to their size (TD-037): many small
+ * files (photos, documents) go up to MAX_FILES_AT_ONCE side by side, since
+ * each one spends time on set-up and saving rather than on data; large files
+ * go MIN_FILES_AT_ONCE at a time so the NAS isn't swamped. In between, files
+ * are let in while the files already sending add up to SENDING_BYTES_BUDGET.
+ * A file stops counting once all its bytes have arrived, so one being saved
+ * to the NAS doesn't hold up the next.
+ */
+export const MIN_FILES_AT_ONCE = 2;
+export const MAX_FILES_AT_ONCE = 12;
+export const SENDING_BYTES_BUDGET = 96 * 1024 * 1024;
+
+/** May another file of `nextSize` bytes start sending, given those already sending? */
+export function mayStartFile(sendingSizes: readonly number[], nextSize: number): boolean {
+  if (sendingSizes.length < MIN_FILES_AT_ONCE) return true;
+  if (sendingSizes.length >= MAX_FILES_AT_ONCE) return false;
+  const total = sendingSizes.reduce((a, b) => a + b, 0);
+  return total + nextSize <= SENDING_BYTES_BUDGET;
+}
+
+/**
+ * Chunk requests in flight across all files. Below the browser's six
+ * connections per server over HTTP/1.1 (direct LAN use), so progress polls
+ * and folder listings still get through.
+ */
+export const CHUNKS_IN_FLIGHT = 5;
+/** Files already sent and waiting on the NAS before new ones wait too (the server caps a session at 32 active). */
+export const FILES_FINISHING_MAX = 16;
 /** Attempts per chunk before the upload is marked failed (it can still be resumed with Retry). */
 export const CHUNK_ATTEMPTS = 8;
 
@@ -145,4 +172,57 @@ export function formatEta(remaining: number, rate: number): string {
   if (s < 60) return `${Math.round(s / 5) * 5} s left`;
   if (s < 3600) return `${Math.round(s / 60)} min left`;
   return `about ${Math.round((s / 3600) * 10) / 10} h left`;
+}
+
+/** A counting gate: at most `max` callers hold it at once, the rest wait in order. */
+export class Gate {
+  private held = 0;
+  private readonly waiting: { resolve: () => void; signal?: AbortSignal; onAbort?: () => void }[] = [];
+  constructor(private readonly max: number) {}
+
+  get inUse(): number {
+    return this.held;
+  }
+
+  /** Resolves once a place is free; rejects with AbortError if the signal fires first. */
+  acquire(signal?: AbortSignal): Promise<void> {
+    if (signal?.aborted) return Promise.reject(abortError());
+    if (this.held < this.max) {
+      this.held++;
+      return Promise.resolve();
+    }
+    return new Promise<void>((resolve, reject) => {
+      const w: (typeof this.waiting)[number] = { resolve, signal };
+      if (signal) {
+        w.onAbort = () => {
+          const i = this.waiting.indexOf(w);
+          if (i >= 0) this.waiting.splice(i, 1);
+          reject(abortError());
+        };
+        signal.addEventListener("abort", w.onAbort, { once: true });
+      }
+      this.waiting.push(w);
+    });
+  }
+
+  release(): void {
+    const next = this.waiting.shift();
+    if (next) {
+      if (next.onAbort) next.signal?.removeEventListener("abort", next.onAbort);
+      next.resolve(); // the place passes straight to the next caller
+    } else if (this.held > 0) this.held--;
+  }
+
+  async run<T>(fn: () => Promise<T>, signal?: AbortSignal): Promise<T> {
+    await this.acquire(signal);
+    try {
+      return await fn();
+    } finally {
+      this.release();
+    }
+  }
+}
+
+function abortError(): Error {
+  return new DOMException("Aborted", "AbortError");
 }

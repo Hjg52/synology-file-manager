@@ -2,7 +2,7 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useRef, use
 import { useQueryClient } from "@tanstack/react-query";
 import { ApiError, endpoints, putChunk } from "../api/client";
 import { formatBytes } from "./format";
-import { backoffMs, CHUNK_ATTEMPTS, CHUNKS_PER_FILE, canGzip, chunksToSend, FILES_AT_ONCE, formatEta, isCompressible, isRetryable, prepareChunk, RateMeter, sleep, waitOnline } from "./transfer";
+import { backoffMs, CHUNK_ATTEMPTS, CHUNKS_IN_FLIGHT, CHUNKS_PER_FILE, canGzip, chunksToSend, FILES_FINISHING_MAX, Gate, mayStartFile, formatEta, isCompressible, isRetryable, prepareChunk, RateMeter, sleep, waitOnline } from "./transfer";
 
 /**
  * Background work the user started: uploads and DSM tasks (copy, move,
@@ -44,8 +44,13 @@ const nextKey = () => `a${++seq}`;
 export function ActivityProvider({ children }: { children: ReactNode }) {
   const [items, setItems] = useState<Activity[]>([]);
   const qc = useQueryClient();
-  const queue = useRef<(() => Promise<void>)[]>([]);
-  const running = useRef(0);
+  // Each job gets a `sent` callback to call once its bytes are all on the server.
+  const queue = useRef<{ size: number; run: (sent: () => void) => Promise<void> }[]>([]);
+  // Sizes of files sending data, and the count of files sent but still being saved/verified on the NAS.
+  const sending = useRef(new Map<object, number>());
+  const finishing = useRef(0);
+  // Chunk requests are shared fairly across all files sending at once.
+  const chunkGate = useRef(new Gate(CHUNKS_IN_FLIGHT)).current;
 
   const patch = useCallback((key: string, p: Partial<Activity>) => {
     const stamp = p.state === "done" || p.state === "cancelled" ? { finishedAt: Date.now() } : {};
@@ -55,11 +60,23 @@ export function ActivityProvider({ children }: { children: ReactNode }) {
   const refresh = useCallback(() => qc.invalidateQueries({ queryKey: ["list"] }), [qc]);
 
   const pump = useCallback(() => {
-    while (running.current < FILES_AT_ONCE && queue.current.length) {
+    // Files start in the order they were added; how many send at once depends on their sizes.
+    while (queue.current.length && finishing.current < FILES_FINISHING_MAX && mayStartFile([...sending.current.values()], queue.current[0]!.size)) {
       const job = queue.current.shift()!;
-      running.current++;
-      void job().finally(() => {
-        running.current--;
+      const slot = {};
+      sending.current.set(slot, job.size);
+      let phase: "sending" | "finishing" | "ended" = "sending";
+      const sent = () => {
+        if (phase !== "sending") return;
+        phase = "finishing";
+        sending.current.delete(slot);
+        finishing.current++;
+        pump();
+      };
+      void job.run(sent).finally(() => {
+        if (phase === "sending") sending.current.delete(slot);
+        else if (phase === "finishing") finishing.current--;
+        phase = "ended";
         pump();
       });
     }
@@ -69,7 +86,7 @@ export function ActivityProvider({ children }: { children: ReactNode }) {
     (key: string, dest: string, file: File, overwrite: boolean) => {
       const ctl = new AbortController();
       patch(key, { state: "queued", progress: 0, transfer: undefined, error: undefined, cancel: () => ctl.abort(), retry: undefined });
-      queue.current.push(async () => {
+      queue.current.push({ size: file.size, run: async (sent) => {
         if (ctl.signal.aborted) return patch(key, { state: "cancelled", cancel: undefined });
         let id: string | null = null;
         try {
@@ -112,18 +129,21 @@ export function ActivityProvider({ children }: { children: ReactNode }) {
             for (let attempt = 1; ; attempt++) {
               await waitOnline(ctl.signal);
               try {
-                const body = await prepareChunk(blob, { tryGzip: gzip && attempt === 1 });
-                if (gzip && !body.gzip && ++gzipMisses >= 2) gzip = false;
-                await putChunk(
-                  uploadId,
-                  offset,
-                  body,
-                  (loaded, total) => {
-                    inFlight.set(index, total ? (loaded / total) * blob.size : 0);
-                    paint();
-                  },
-                  ctl.signal,
-                );
+                // Read and hash the chunk only once it may go, so waiting chunks hold no memory.
+                await chunkGate.run(async () => {
+                  const body = await prepareChunk(blob, { tryGzip: gzip && attempt === 1 });
+                  if (gzip && !body.gzip && ++gzipMisses >= 2) gzip = false;
+                  await putChunk(
+                    uploadId,
+                    offset,
+                    body,
+                    (loaded, total) => {
+                      inFlight.set(index, total ? (loaded / total) * blob.size : 0);
+                      paint();
+                    },
+                    ctl.signal,
+                  );
+                }, ctl.signal);
                 inFlight.delete(index);
                 acked += blob.size;
                 paint();
@@ -169,6 +189,8 @@ export function ActivityProvider({ children }: { children: ReactNode }) {
               throw e;
             }
           }, ctl.signal);
+          // Everything is on the server; let the next file start sending while this one is saved.
+          sent();
           for (let misses = 0; ; ) {
             await sleep(1000);
             let st;
@@ -205,10 +227,10 @@ export function ActivityProvider({ children }: { children: ReactNode }) {
           // Retry resumes: chunks the server already has aren't sent again.
           patch(key, { state: "error", transfer: undefined, cancel: undefined, error: err.message, retry: () => startUpload(key, dest, file, overwrite) });
         }
-      });
+      } });
       pump();
     },
-    [patch, pump, refresh],
+    [patch, pump, refresh, chunkGate],
   );
 
   const upload = useCallback(
