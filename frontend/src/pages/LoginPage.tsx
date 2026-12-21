@@ -73,18 +73,18 @@ export function LoginPage() {
       </header>
       <main className="flex flex-1 items-start justify-center px-4 pb-16 pt-[8vh]">
         <div className="w-full max-w-[380px]">
-          <div className="rounded-2xl border border-line bg-surface p-7 shadow-pop">
+          <div className="reveal-center rounded-2xl border border-line bg-surface p-7 shadow-pop">
             {step === "password" ? (
               <>
-                <h1 className="text-xl font-semibold tracking-tight">Sign in</h1>
+                <h1 className="reveal-right text-xl font-semibold tracking-tight">Sign in</h1>
                 <p className="mt-1 text-sm text-ink-2">Use your Synology account. Your folders and permissions come straight from your NAS.</p>
               </>
             ) : (
               <>
-                <span className="mb-3 inline-flex h-10 w-10 items-center justify-center rounded-xl bg-accent-soft text-accent">
+                <span className="pulse-once mb-3 inline-flex h-10 w-10 items-center justify-center rounded-xl bg-accent-soft text-accent">
                   <ShieldCheck size={20} strokeWidth={1.75} />
                 </span>
-                <h1 className="text-xl font-semibold tracking-tight">Enter your verification code</h1>
+                <h1 className="reveal-right text-xl font-semibold tracking-tight">Enter your verification code</h1>
                 <p className="mt-1 text-sm text-ink-2">
                   Open your authenticator app and enter the code for <span className="font-medium text-ink">{username}</span>.
                 </p>
@@ -153,7 +153,7 @@ export function LoginPage() {
               {step === "otp" && (
                 <button
                   type="button"
-                  className="inline-flex items-center gap-1.5 text-[13px] text-ink-2 hover:text-ink"
+                  className="press inline-flex items-center gap-1.5 text-[13px] text-ink-2 hover:text-ink pointer-coarse:min-h-11"
                   onClick={() => {
                     setStep("password");
                     setOtp("");
