@@ -62,7 +62,7 @@ export const TEXT_EXT = new Set([
 ]);
 
 /**
- * Containers the browser opens itself (TD-039): Office and EPUB files are zips
+ * Containers the browser opens itself (TD-042): Office and EPUB files are zips
  * read by the app's own zip reader, HEIC is decoded in a worker when DSM has no
  * thumbnail. Sent as opaque bytes only, like the documents above.
  */

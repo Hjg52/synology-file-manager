@@ -25,6 +25,18 @@
   --danger-soft: #fdeee6;
   --ok: #15803d;
   --shadow-pop: 0 1px 2px rgb(16 24 32 / 0.06), 0 8px 24px rgb(16 24 32 / 0.08);
+
+  /*
+   * Motion scale. Everything that moves uses these, so the app has one feel.
+   * All of it finishes inside the ~400 ms Doherty threshold, and nothing waits
+   * for an animation: state changes first, motion only explains it.
+   */
+  --dur-press: 110ms;
+  --dur-swap: 180ms;
+  --dur-move: 240ms;
+  --dur-pulse: 380ms;
+  --ease-out-soft: cubic-bezier(0.2, 0.8, 0.2, 1);
+  --ease-spring: cubic-bezier(0.3, 1.35, 0.5, 1);
 }
 
 .dark {
@@ -78,8 +90,9 @@ body,
  *   honours this). Normal vertical and horizontal panning of scroll areas
  *   still works.
  * - overflow-x: clip stops any stray wide element from making the page
- *   scroll sideways; overscroll-behavior stops rubber-banding, the swipe-back
- *   gesture and pull-to-refresh (a reload would relock unlocked folders).
+ *   scroll sideways; overscroll-behavior stops the page itself bouncing, the
+ *   swipe-back gesture and pull-to-refresh (a reload would relock unlocked
+ *   folders). Lists still bounce inside their own box, see below.
  * - text-size-adjust stops iOS enlarging text when the phone is rotated.
  */
 html {
@@ -97,10 +110,20 @@ body {
   max-width: 100vw;
 }
 
-/* Keep scrolling inside a list from dragging the whole page with it. */
+/* Keep scrolling inside a list from dragging the whole page with it.
+   "contain" (not "none") keeps the phone's own rubber band inside the list. */
 .overflow-y-auto,
 .overflow-auto {
   overscroll-behavior: contain;
+}
+
+/* Rubber band on short lists too: phones only bounce something that scrolls,
+   so give touch screens 1px to scroll. The bounce itself stays native, which
+   is smoother than a scripted one and costs no main-thread work. */
+@media (pointer: coarse) {
+  .elastic-y {
+    min-height: calc(100% + 1px);
+  }
 }
 
 /* Home-screen app with viewport-fit=cover: keep content out of the notch and
@@ -151,13 +174,111 @@ body {
   border-radius: 4px;
 }
 
+/* --- Interaction feedback -------------------------------------------------- */
+
+/* Buttons dip while held, so a press registers before any network reply. */
+.press {
+  transition:
+    color var(--dur-press), background-color var(--dur-press), border-color var(--dur-press), filter var(--dur-press), opacity var(--dur-press),
+    scale var(--dur-press) var(--ease-out-soft);
+}
+.press:active:not(:disabled) {
+  scale: 0.96;
+}
+
+/* Pulse to confirm: played by pulse() in lib/motion.ts when something is done. */
+@keyframes pulse-once {
+  0% { scale: 1; box-shadow: 0 0 0 0 color-mix(in oklab, var(--accent) 45%, transparent); }
+  35% { scale: 1.1; }
+  100% { scale: 1; box-shadow: 0 0 0 9px transparent; }
+}
+.pulse-once { animation: pulse-once var(--dur-pulse) var(--ease-out-soft); }
+
+/* Spotlight: shows which row a finished action was about, then fades. */
+@keyframes spotlight {
+  0%, 45% { background-color: color-mix(in oklab, var(--accent) 26%, transparent); }
+  100% { background-color: transparent; }
+}
+.spotlight { animation: spotlight 1.4s ease-out; }
+
+/* Icon states share one grid cell, so the button never changes size. */
+.icon-swap { display: inline-grid; place-items: center; }
+.icon-swap > span {
+  grid-area: 1 / 1;
+  display: inline-flex;
+  transition: opacity var(--dur-swap) ease-out, filter var(--dur-swap) ease-out, scale var(--dur-swap) var(--ease-out-soft);
+}
+.icon-swap > span[data-on="false"] { opacity: 0; filter: blur(4px); scale: 0.7; }
+
+/* Expand in place. Animating a grid row from 0fr to 1fr reaches the content's
+   real height without measuring it in script. */
+.collapse-box {
+  display: grid;
+  grid-template-rows: 0fr;
+  opacity: 0;
+  transition: grid-template-rows var(--dur-move) var(--ease-out-soft), opacity var(--dur-swap) ease-out;
+}
+.collapse-box[data-open="true"] { grid-template-rows: 1fr; opacity: 1; }
+.collapse-box > div { min-height: 0; overflow: hidden; }
+
+/* Mask reveals. The end state leaves room outside the box so shadows and focus
+   rings aren't cut. No forwards fill: once finished, no clip or transform stays
+   behind (either would break sticky headers and fixed children). */
+@keyframes reveal-down {
+  from { clip-path: inset(0 -40px 100% -40px); opacity: 0.3; translate: 0 -4px; }
+  to { clip-path: inset(-40px); }
+}
+@keyframes reveal-up {
+  from { clip-path: inset(100% -40px 0 -40px); opacity: 0.3; translate: 0 10px; }
+  to { clip-path: inset(-40px); }
+}
+@keyframes reveal-right {
+  from { clip-path: inset(-10px 100% -10px 0); opacity: 0.3; translate: -4px 0; }
+  to { clip-path: inset(-10px); }
+}
+@keyframes reveal-left {
+  from { clip-path: inset(-10px 0 -10px 100%); opacity: 0.3; translate: 4px 0; }
+  to { clip-path: inset(-10px); }
+}
+@keyframes reveal-center {
+  from { clip-path: inset(18% 12% round 16px); opacity: 0; scale: 0.98; }
+  to { clip-path: inset(-40px round 16px); }
+}
+@keyframes sheet-up {
+  from { translate: 0 40%; opacity: 0.4; }
+}
+@keyframes fade-in {
+  from { opacity: 0; }
+}
+.reveal-down { animation: reveal-down var(--dur-move) var(--ease-out-soft); }
+.reveal-up { animation: reveal-up var(--dur-move) var(--ease-out-soft); }
+.reveal-right { animation: reveal-right 320ms var(--ease-out-soft); }
+.reveal-left { animation: reveal-left 320ms var(--ease-out-soft); }
+.reveal-center { animation: reveal-center var(--dur-move) var(--ease-out-soft); }
+.fade-in { animation: fade-in var(--dur-swap) ease-out; }
+/* Selection toolbar: slides up from the bottom on phones, wipes in over the
+   column headings elsewhere. */
+.selection-bar { animation: reveal-right var(--dur-move) var(--ease-out-soft); }
+/* Dialogs and menus: a sheet from the bottom edge on phones, open from the
+   middle (or from the button) on larger screens. */
+.dialog-in { animation: reveal-center var(--dur-move) var(--ease-out-soft); }
+.menu-in { animation: reveal-down var(--dur-swap) var(--ease-out-soft); }
+@media (width < 40rem) {
+  .dialog-in, .menu-in, .selection-bar { animation: sheet-up var(--dur-move) var(--ease-out-soft); }
+}
+
+/* Reduced motion: everything still changes state, it just doesn't travel.
+   Spinners stay (they carry meaning), and the spotlight holds a plain
+   highlight instead of fading, so the information isn't lost. */
 @media (prefers-reduced-motion: reduce) {
-  .skeleton { animation: none; }
+  .skeleton, .pulse-once, .reveal-down, .reveal-up, .reveal-right, .reveal-left, .reveal-center, .fade-in, .dialog-in, .menu-in, .selection-bar { animation: none; }
+  .spotlight { animation-timing-function: step-end; }
+  .press:active:not(:disabled) { scale: none; }
   * { transition-duration: 0ms !important; }
 }
 
 /*
- * Document previews (TD-039). Documents are white paper in both themes; their
+ * Document previews (TD-042). Documents are white paper in both themes; their
  * own colours are chosen for that. Styles are scoped to the page, so nothing
  * in a document can restyle the app.
  */

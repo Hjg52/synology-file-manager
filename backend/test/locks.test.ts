@@ -72,6 +72,17 @@ describe("password-locked folders", () => {
     expect(h.dsm.tree["/docs/private"]!.map((e) => e.name)).toEqual(["salary.xlsx"]);
   });
 
+  it("the duplicate check before an upload doesn't give away a locked folder", async () => {
+    const id = await lockPrivate();
+    const check = (dest: string, names: string[]) => call(alice, "POST", "/api/files/uploads/check", { dest, names });
+    expect((await check("/docs/private", ["salary.xlsx"])).statusCode).toBe(423);
+    expect((await check("/docs", ["private", "report.pdf"])).json()).toEqual({ existing: [null, "file"] });
+    expect((await call(alice, "POST", "/api/files/uploads", { dest: "/docs", name: "private", size: 1 })).statusCode).toBe(200);
+    await unlock(alice, id);
+    expect((await check("/docs", ["private"])).json()).toEqual({ existing: ["folder"] });
+    expect((await check("/docs/private", ["salary.xlsx"])).json()).toEqual({ existing: ["file"] });
+  });
+
   it("keeps locked folders and their contents out of search results", async () => {
     await lockPrivate();
     const start = await call(alice, "POST", "/api/files/search", { path: "/docs", query: "a" });

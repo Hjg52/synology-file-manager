@@ -4,12 +4,14 @@ import { endpoints, type FileItem } from "../api/client";
 import { ext, mediaKind, type MediaKind } from "../lib/media";
 import { AudioPlayer } from "./AudioPlayer";
 import type { DocProps } from "./docs/shared";
+import { pulse, rubberBand } from "../lib/motion";
+import { IconSwap } from "./motion";
 
 const SLIDE_MS = 5000;
 const TEXT_MAX = 512 * 1024;
 const PdfView = lazy(() => import("./PdfView"));
 const HeicView = lazy(() => import("./docs/HeicView"));
-/** Document readers, each loaded only when such a file is opened (TD-039). */
+/** Document readers, each loaded only when such a file is opened (TD-042). */
 const DOC_VIEWS: Partial<Record<MediaKind, ComponentType<DocProps>>> = {
   markdown: lazy(() => import("./docs/MarkdownView")),
   csv: lazy(() => import("./docs/CsvView")),
@@ -42,6 +44,9 @@ export function Viewer({ items, startPath, onClose }: { items: FileItem[]; start
   const [undrawn, setUndrawn] = useState<string | null>(null);
   const dialogRef = useRef<HTMLDivElement>(null);
   const touchX = useRef<number | null>(null);
+  const stage = useRef<HTMLDivElement>(null);
+  /** Which way the last step went, so the next picture is revealed from that side. */
+  const [from, setFrom] = useState<"left" | "right" | "center">("center");
 
   const item = items[index]!;
   const kind = mediaKind(item.name, item.isDir);
@@ -53,7 +58,29 @@ export function Viewer({ items, startPath, onClose }: { items: FileItem[]; start
     setFailure(null);
   }, [item.path]);
 
-  const go = useCallback((delta: number) => setIndex((i) => (i + delta + count) % count), [count]);
+  const go = useCallback(
+    (delta: number) => {
+      setFrom(delta > 0 ? "right" : "left");
+      setIndex((i) => (i + delta + count) % count);
+    },
+    [count],
+  );
+
+  // The picture follows the finger, so a swipe responds before it is finished.
+  // With nothing to swipe to it stretches like a rubber band instead. Styles
+  // are set directly: a re-render per touch event would drop frames on phones.
+  const picture = kind === "image" || kind === "image-thumb";
+  const drag = (dx: number) => {
+    if (picture && stage.current) {
+      stage.current.style.transition = "none";
+      stage.current.style.translate = `${count > 1 ? dx : rubberBand(dx, stage.current.clientWidth / 2)}px 0`;
+    }
+  };
+  const release = (spring: boolean) => {
+    if (!stage.current) return;
+    stage.current.style.transition = spring ? "translate var(--dur-move) var(--ease-spring)" : "none";
+    stage.current.style.translate = "";
+  };
 
   // Slideshow timer for pictures; videos advance when they end. Documents never auto-advance.
   useEffect(() => {
@@ -101,7 +128,7 @@ export function Viewer({ items, startPath, onClose }: { items: FileItem[]; start
   const DocView = kind && DOC_VIEWS[kind];
   const heic = kind === "image-thumb" && /^hei[cf]$/.test(ext(item.name));
   const src = kind === "image-thumb" ? endpoints.thumbUrl(item.ref, "large", item.modifiedAt) : endpoints.streamUrl(item.ref);
-  const btn = "inline-flex h-9 items-center gap-1.5 rounded-lg px-2.5 text-[13px] text-white/85 hover:bg-white/10 hover:text-white";
+  const btn = "press inline-flex h-9 items-center justify-center gap-1.5 pointer-coarse:h-11 pointer-coarse:min-w-11 rounded-lg px-2.5 text-[13px] text-white/85 hover:bg-white/10 hover:text-white";
   const on = "bg-white/15 text-white";
 
   return (
@@ -111,16 +138,26 @@ export function Viewer({ items, startPath, onClose }: { items: FileItem[]; start
       aria-modal="true"
       aria-label={`Viewing ${item.name}`}
       tabIndex={-1}
-      className="fixed inset-0 z-[60] flex flex-col bg-[#0a0d0f] pb-[env(safe-area-inset-bottom)] pl-[env(safe-area-inset-left)] pr-[env(safe-area-inset-right)] pt-[env(safe-area-inset-top)] text-white outline-none"
+      className="fade-in fixed inset-0 z-[60] flex flex-col bg-[#0a0d0f] pb-[env(safe-area-inset-bottom)] pl-[env(safe-area-inset-left)] pr-[env(safe-area-inset-right)] pt-[env(safe-area-inset-top)] text-white outline-none"
       onTouchStart={(e) => {
         // Wide tables, sliders and books use sideways movement themselves.
         touchX.current = (e.target as Element).closest("[data-own-swipe]") ? null : (e.touches[0]?.clientX ?? null);
+      }}
+      onTouchMove={(e) => {
+        const x = e.touches[0]?.clientX;
+        if (touchX.current !== null && x !== undefined && e.touches.length === 1) drag(x - touchX.current);
+      }}
+      onTouchCancel={() => {
+        touchX.current = null;
+        release(true);
       }}
       onTouchEnd={(e) => {
         const start = touchX.current;
         const end = e.changedTouches[0]?.clientX;
         touchX.current = null;
-        if (start === null || end === undefined || Math.abs(end - start) < 50) return;
+        const step = start !== null && end !== undefined && Math.abs(end - start) >= 50;
+        release(!step || count < 2);
+        if (!step || count < 2) return;
         go(end < start ? 1 : -1);
       }}
     >
@@ -134,13 +171,13 @@ export function Viewer({ items, startPath, onClose }: { items: FileItem[]; start
             {index + 1} of {count}
           </p>
         </div>
-        <button className={`${btn} ${loop ? on : ""}`} aria-pressed={loop} onClick={() => setLoop((v) => !v)} title="Loop the current video or song (L)">
+        <button className={`${btn} ${loop ? on : ""}`} aria-pressed={loop} onClick={(e) => (pulse(e.currentTarget), setLoop((v) => !v))} title="Loop the current video or song (L)">
           <Repeat size={16} />
           <span className="hidden sm:inline">Loop</span>
         </button>
         {count > 1 && (
-          <button className={`${btn} ${slideshow ? on : ""}`} aria-pressed={slideshow} onClick={() => setSlideshow((v) => !v)} title="Play everything in this folder, on repeat (S)">
-            {slideshow ? <Pause size={16} /> : <Play size={16} />}
+          <button className={`${btn} ${slideshow ? on : ""}`} aria-pressed={slideshow} onClick={(e) => (pulse(e.currentTarget), setSlideshow((v) => !v))} title="Play everything in this folder, on repeat (S)">
+            <IconSwap show={slideshow ? "pause" : "play"} icons={{ pause: <Pause size={16} />, play: <Play size={16} /> }} />
             <span className="hidden sm:inline">Slideshow</span>
           </button>
         )}
@@ -150,7 +187,7 @@ export function Viewer({ items, startPath, onClose }: { items: FileItem[]; start
         </a>
       </header>
 
-      <div className="relative flex min-h-0 flex-1 items-center justify-center px-2 pb-4 md:px-16">
+      <div ref={stage} data-stage className="relative flex min-h-0 flex-1 items-center justify-center px-2 pb-4 md:px-16">
         {loading && !failed && kind !== "audio" && (
           <Loader2 size={28} className="absolute animate-spin text-white/50" aria-label="Loading" />
         )}
@@ -202,7 +239,7 @@ export function Viewer({ items, startPath, onClose }: { items: FileItem[]; start
             key={item.path}
             src={src}
             alt={item.name}
-            className={`max-h-full max-w-full select-none object-contain transition-opacity duration-150 ${loading ? "opacity-0" : "opacity-100"}`}
+            className={`max-h-full max-w-full select-none object-contain ${loading ? "opacity-0" : `reveal-${from}`}`}
             draggable={false}
             onLoad={() => setLoading(false)}
             onError={() => (heic ? setUndrawn(item.path) : fail())}
@@ -212,7 +249,7 @@ export function Viewer({ items, startPath, onClose }: { items: FileItem[]; start
         {count > 1 && (
           <>
             <button
-              className="absolute left-2 top-1/2 hidden h-11 w-11 -translate-y-1/2 items-center justify-center rounded-full bg-white/10 text-white hover:bg-white/20 md:inline-flex"
+              className="press absolute left-2 top-1/2 hidden h-11 w-11 -translate-y-1/2 items-center justify-center rounded-full bg-white/10 text-white hover:bg-white/20 md:inline-flex"
               onClick={() => go(-1)}
               aria-label="Previous"
               title="Previous (←)"
@@ -220,7 +257,7 @@ export function Viewer({ items, startPath, onClose }: { items: FileItem[]; start
               <ChevronLeft size={22} />
             </button>
             <button
-              className="absolute right-2 top-1/2 hidden h-11 w-11 -translate-y-1/2 items-center justify-center rounded-full bg-white/10 text-white hover:bg-white/20 md:inline-flex"
+              className="press absolute right-2 top-1/2 hidden h-11 w-11 -translate-y-1/2 items-center justify-center rounded-full bg-white/10 text-white hover:bg-white/20 md:inline-flex"
               onClick={() => go(1)}
               aria-label="Next"
               title="Next (→)"

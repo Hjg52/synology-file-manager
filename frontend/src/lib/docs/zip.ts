@@ -1,7 +1,7 @@
 import type { ByteSource } from "../../api/client";
 
 /**
- * Minimal read-only zip reader for previews (TD-039).
+ * Minimal read-only zip reader for previews (TD-042).
  *
  * Everything in a zip is untrusted. The directory and every inflated entry
  * have hard caps that count real output bytes, never the sizes the file

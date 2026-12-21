@@ -12,7 +12,7 @@ const TEXT = new Set([
   ...["xml", "html", "htm", "svg", "css", "scss", "js", "mjs", "cjs", "ts", "tsx", "jsx", "vue", "py", "rb", "go", "rs", "java", "kt", "c", "h", "cpp", "hpp", "cc", "cs"],
   ...["php", "pl", "lua", "r", "swift", "sql", "sh", "bash", "zsh", "ps1", "bat", "srt", "vtt", "gitignore", "dockerfile", "makefile", "nfo", "rtf", "tex"],
 ]);
-// Opened by the app's own readers (TD-039). Mirrors CONTAINER_EXT in the backend.
+// Opened by the app's own readers (TD-042). Mirrors CONTAINER_EXT in the backend.
 const DOCS: Record<string, MediaKind> = {
   md: "markdown", markdown: "markdown", csv: "csv", tsv: "csv",
   docx: "docx", docm: "docx", xlsx: "xlsx", xlsm: "xlsx", pptx: "pptx", pptm: "pptx",
