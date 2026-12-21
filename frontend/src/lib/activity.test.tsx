@@ -34,16 +34,67 @@ it("asks about a duplicate before uploading it, and lets the other files go ahea
   await waitFor(() => expect(endpoints.uploadCreate).toHaveBeenCalled());
   expect(vi.mocked(endpoints.uploadCreate).mock.calls.map(([b]) => [b.name, b.overwrite])).toEqual([["new.txt", false]]);
 
-  act(() => item(r, "old.txt").retry!());
+  act(() => item(r, "old.txt").replace!());
   await waitFor(() => expect(vi.mocked(endpoints.uploadCreate).mock.lastCall![0]).toMatchObject({ name: "old.txt", overwrite: true }));
 });
 
-it("offers no Replace when a folder has that name", async () => {
+/** Answers checks from a list of taken names, like the server. */
+const taken = (...names: string[]) =>
+  vi.spyOn(endpoints, "uploadCheck").mockImplementation(async (b) => ({ existing: b.names.map((n) => (names.includes(n) ? ("file" as const) : null)) }));
+const created = () => vi.mocked(endpoints.uploadCreate).mock.calls.map(([b]) => [b.name, b.overwrite]);
+
+it("adds a duplicate as well under the next free number", async () => {
+  taken("photo.jpg", "photo-1.jpg");
+  const r = setup();
+  act(() => r.current.upload("/home", [file("photo.jpg")]));
+  await waitFor(() => expect(item(r, "photo.jpg").state).toBe("conflict"));
+  act(() => item(r, "photo.jpg").addAsWell!());
+  await waitFor(() => expect(created()).toEqual([["photo-2.jpg", false]]));
+  expect(item(r, "photo-2.jpg")).toBeDefined();
+});
+
+it("offers only Add as well when a folder has that name", async () => {
   vi.spyOn(endpoints, "uploadCheck").mockResolvedValue({ existing: ["folder"] });
   const r = setup();
   act(() => r.current.upload("/home", [file("Notes")]));
-  await waitFor(() => expect(item(r, "Notes").state).toBe("error"));
-  expect(item(r, "Notes").retry).toBeUndefined();
+  await waitFor(() => expect(item(r, "Notes").state).toBe("conflict"));
+  expect(item(r, "Notes").replace).toBeUndefined();
+  expect(item(r, "Notes").addAsWell).toBeDefined();
+  expect(endpoints.uploadCreate).not.toHaveBeenCalled();
+});
+
+it("asks about two files with the same name in one go, and never gives two the same number", async () => {
+  taken();
+  vi.mocked(endpoints.uploadCreate).mockReturnValue(new Promise(() => undefined));
+  const r = setup();
+  act(() => r.current.upload("/home", [file("a.txt"), file("a.txt"), file("a.txt")]));
+  await waitFor(() => expect(r.current.items.map((a) => a.state)).toEqual(["running", "conflict", "conflict"]));
+  act(() => r.current.items.slice(1).forEach((a) => a.addAsWell!()));
+  await waitFor(() => expect(created()).toEqual([["a.txt", false], ["a-1.txt", false], ["a-2.txt", false]]));
+});
+
+it("offers both choices, and moves on to the next number, when the name is taken during the upload", async () => {
+  taken("a.txt");
+  vi.mocked(endpoints.uploadStatus).mockResolvedValue({ ...status("error"), error: { code: "CONFLICT", message: "exists" } });
+  const r = setup();
+  act(() => r.current.upload("/home", [file("a.txt")]));
+  await waitFor(() => expect(item(r, "a.txt").state).toBe("conflict"));
+  act(() => item(r, "a.txt").addAsWell!());
+  await waitFor(() => expect(item(r, "a-1.txt").state).toBe("conflict"), { timeout: 3000 });
+  expect(item(r, "a-1.txt").replace).toBeDefined();
+  act(() => item(r, "a-1.txt").addAsWell!());
+  await waitFor(() => expect(created()).toEqual([["a-1.txt", false], ["a-2.txt", false]]));
+});
+
+it("doesn't guess a free name when the check fails", async () => {
+  taken("a.txt");
+  const r = setup();
+  act(() => r.current.upload("/home", [file("a.txt")]));
+  await waitFor(() => expect(item(r, "a.txt").state).toBe("conflict"));
+  vi.mocked(endpoints.uploadCheck).mockRejectedValue(new ApiError("LOCKED", "This folder is locked.", 423));
+  act(() => item(r, "a.txt").addAsWell!());
+  await waitFor(() => expect(item(r, "a.txt").error).toBe("This folder is locked."));
+  expect(item(r, "a.txt").addAsWell).toBeDefined();
   expect(endpoints.uploadCreate).not.toHaveBeenCalled();
 });
 

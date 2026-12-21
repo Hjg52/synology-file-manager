@@ -209,7 +209,8 @@ describe("file operations", () => {
       expect(file.statusCode).toBe(409);
       expect(file.json()).toMatchObject({ error: { code: "EXISTS" } });
       const folder = await call(alice, "POST", "/api/files/uploads", { dest: "/home", name: "Notes", size: 3 });
-      expect(folder.statusCode).toBe(400);
+      expect(folder.statusCode).toBe(409);
+      expect(folder.json()).toMatchObject({ error: { code: "EXISTS_FOLDER" } });
       expect(readdirSync(staging)).toEqual([]);
       expect(h.dsm.find("/home/todo.txt")?.content).toBe(before);
     });

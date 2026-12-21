@@ -282,7 +282,7 @@ export const opsRoutes =
       if (v && v.rel && !s.vaults!.find(v.idx, v.rel)?.dir) throw new AppError("NOT_FOUND", "That folder doesn't exist.");
       if (!b.overwrite) {
         const [kind] = await existing(req, b.dest, v, [b.name]);
-        if (kind === "folder") throw new AppError("INVALID_REQUEST", "A folder with this name already exists here.");
+        if (kind === "folder") throw new AppError("EXISTS_FOLDER", "A folder with this name already exists here.");
         if (kind) throw new AppError("EXISTS", "A file with this name already exists here.");
       }
       return s.uploads!.create(req.appSession!.id, req.appSession!.username, b);

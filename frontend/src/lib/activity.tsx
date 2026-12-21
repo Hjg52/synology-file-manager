@@ -2,7 +2,7 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useRef, use
 import { useQueryClient } from "@tanstack/react-query";
 import { ApiError, endpoints, putChunk } from "../api/client";
 import { formatBytes } from "./format";
-import { backoffMs, CHUNK_ATTEMPTS, CHUNKS_IN_FLIGHT, CHUNKS_PER_FILE, canGzip, chunksToSend, FILES_FINISHING_MAX, Gate, mayStartFile, formatEta, isCompressible, isRetryable, prepareChunk, RateMeter, sleep, waitOnline } from "./transfer";
+import { backoffMs, CHUNK_ATTEMPTS, CHUNKS_IN_FLIGHT, CHUNKS_PER_FILE, canGzip, chunksToSend, FILES_FINISHING_MAX, Gate, mayStartFile, formatEta, isCompressible, isRetryable, numberedName, prepareChunk, RateMeter, sleep, waitOnline } from "./transfer";
 
 /**
  * Background work the user started: uploads and DSM tasks (copy, move,
@@ -24,6 +24,9 @@ export interface Activity {
   error?: string;
   cancel?: () => void;
   retry?: () => void;
+  /** Uploads whose name is taken: overwrite it (files only), or keep both under a numbered name. */
+  replace?: () => void;
+  addAsWell?: () => void;
   finishedAt?: number;
 }
 
@@ -82,17 +85,55 @@ export function ActivityProvider({ children }: { children: ReactNode }) {
     }
   }, []);
 
+  // Where each unfinished upload will be saved, so two files here never aim for one name unasked.
+  const targets = useRef(new Map<string, string>());
+  const isTarget = useCallback((key: string, path: string) => [...targets.current].some(([k, p]) => k !== key && p === path), []);
+  const start = useRef<(key: string, dest: string, file: File, opts?: StartOptions) => void>(() => undefined);
+
+  /** The name is taken: let the user choose. `next` is the first number to try for "Add as well". */
+  const offer = useCallback(
+    (key: string, dest: string, file: File, error: string, { folder = false, name = file.name, next = 1 }: { folder?: boolean; name?: string; next?: number } = {}) => {
+      const again = (message: string) => offer(key, dest, file, message, { folder, name, next });
+      const replace = () => {
+        if (isTarget(key, targetPath(dest, name))) return again("Another file with this name is still uploading. Wait for it to finish, or add this one as well.");
+        start.current(key, dest, file, { name, next, overwrite: true });
+      };
+      const addAsWell = async () => {
+        const ctl = new AbortController();
+        patch(key, { ...cleared, state: "queued", progress: 0, cancel: () => ctl.abort() });
+        try {
+          for (let from = next; ; from += NUMBERS_PER_CHECK) {
+            const names = Array.from({ length: NUMBERS_PER_CHECK }, (_, i) => numberedName(file.name, from + i));
+            const { existing } = await withRetry(() => endpoints.uploadCheck({ dest, names }, ctl.signal), ctl.signal);
+            const i = names.findIndex((n, k) => !existing[k] && !isTarget(key, targetPath(dest, n)));
+            if (i >= 0) return start.current(key, dest, file, { name: names[i], next: from + i + 1 });
+          }
+        } catch (e) {
+          if ((e as Error).name === "AbortError") return patch(key, { state: "cancelled", cancel: undefined });
+          again((e as Error).message);
+        }
+      };
+      patch(key, { ...cleared, state: "conflict", error, replace: folder ? undefined : replace, addAsWell: () => void addAsWell() });
+    },
+    [patch, isTarget],
+  );
+
   const startUpload = useCallback(
-    (key: string, dest: string, file: File, overwrite: boolean) => {
+    (key: string, dest: string, file: File, opts: StartOptions = {}) => {
+      const { name = file.name, overwrite = false, next = 1 } = opts;
       const ctl = new AbortController();
-      patch(key, { state: "queued", progress: 0, transfer: undefined, error: undefined, cancel: () => ctl.abort(), retry: undefined });
+      targets.current.set(key, targetPath(dest, name));
+      patch(key, { ...cleared, title: name, state: "queued", progress: 0, cancel: () => ctl.abort() });
       queue.current.push({ size: file.size, run: async (sent) => {
-        if (ctl.signal.aborted) return patch(key, { state: "cancelled", cancel: undefined });
+        if (ctl.signal.aborted) {
+          targets.current.delete(key);
+          return patch(key, { state: "cancelled", cancel: undefined });
+        }
         let id: string | null = null;
         try {
           patch(key, { state: "running" });
           // Picks up where an earlier attempt stopped (same file, folder and account), even after a reload.
-          const created = await withRetry(() => endpoints.uploadCreate({ dest, name: file.name, size: file.size, mtime: file.lastModified || undefined, overwrite }), ctl.signal);
+          const created = await withRetry(() => endpoints.uploadCreate({ dest, name, size: file.size, mtime: file.lastModified || undefined, overwrite }), ctl.signal);
           id = created.id;
           const uploadId = id;
           const { chunkSize } = created;
@@ -121,7 +162,7 @@ export function ActivityProvider({ children }: { children: ReactNode }) {
           paint(true);
 
           // Compress only types that usually shrink, and stop if the first chunks don't.
-          let gzip = canGzip() && isCompressible(file.name);
+          let gzip = canGzip() && isCompressible(name);
           let gzipMisses = 0;
           const sendChunk = async (index: number) => {
             const offset = index * chunkSize;
@@ -216,23 +257,21 @@ export function ActivityProvider({ children }: { children: ReactNode }) {
           }
           const err = e as ApiError;
           // EXISTS: found before sending. CONFLICT: it appeared on the NAS while this file was uploading.
-          if (!overwrite && (err.code === "EXISTS" || (err.code === "CONFLICT" && err.status !== 409))) {
-            return patch(key, {
-              state: "conflict",
-              transfer: undefined,
-              cancel: undefined,
-              error: err.code === "EXISTS" ? duplicateNote : "A file with this name appeared here during the upload.",
-              retry: () => startUpload(key, dest, file, true),
-            });
+          const folder = err.code === "EXISTS_FOLDER";
+          if (!overwrite && (folder || err.code === "EXISTS" || (err.code === "CONFLICT" && err.status !== 409))) {
+            return offer(key, dest, file, err.code === "CONFLICT" ? "A file with this name appeared here during the upload." : takenNote(folder), { folder, name, next });
           }
           // Retry resumes: chunks the server already has aren't sent again.
-          patch(key, { state: "error", transfer: undefined, cancel: undefined, error: err.message, retry: () => startUpload(key, dest, file, overwrite) });
+          patch(key, { state: "error", transfer: undefined, cancel: undefined, error: err.message, retry: () => startUpload(key, dest, file, opts) });
+        } finally {
+          targets.current.delete(key);
         }
       } });
       pump();
     },
-    [patch, pump, refresh, chunkGate],
+    [patch, pump, refresh, chunkGate, offer],
   );
+  start.current = startUpload;
 
   const upload = useCallback(
     (dest: string, files: File[]) => {
@@ -255,14 +294,14 @@ export function ActivityProvider({ children }: { children: ReactNode }) {
           part.forEach(({ key, file }, n) => {
             if (cancelled.has(key)) return;
             const kind = found?.existing[n];
-            if (kind === "file") patch(key, { state: "conflict", cancel: undefined, error: duplicateNote, retry: () => startUpload(key, dest, file, true) });
-            else if (kind === "folder") patch(key, { state: "error", cancel: undefined, error: "A folder with this name already exists here." });
-            else startUpload(key, dest, file, false);
+            if (kind) offer(key, dest, file, takenNote(kind === "folder"), { folder: kind === "folder" });
+            else if (isTarget(key, targetPath(dest, file.name))) offer(key, dest, file, "Another file with this name is already being uploaded here.");
+            else startUpload(key, dest, file);
           });
         }
       })();
     },
-    [add, patch, startUpload],
+    [add, patch, startUpload, offer, isTarget],
   );
 
   const runTask = useCallback(
@@ -328,7 +367,19 @@ export function ActivityProvider({ children }: { children: ReactNode }) {
 
 /** Names per duplicate check (the server's limit). */
 const CHECK_NAMES_MAX = 200;
-const duplicateNote = "A file with this name already exists here. Nothing has been uploaded yet.";
+/** Numbered names tried per check for "Add as well". */
+const NUMBERS_PER_CHECK = 50;
+const takenNote = (folder: boolean) => `A ${folder ? "folder" : "file"} with this name already exists here. Nothing has been uploaded yet.`;
+const targetPath = (dest: string, name: string) => `${dest}/${name}`.normalize("NFC");
+/** Resets what an upload's last outcome left on its row. */
+const cleared = { transfer: undefined, error: undefined, cancel: undefined, retry: undefined, replace: undefined, addAsWell: undefined };
+
+interface StartOptions {
+  /** Saved under this name instead of the file's own. */
+  name?: string;
+  overwrite?: boolean;
+  next?: number;
+}
 
 /** Shown on an upload while a chunk waits to be resent: a connection problem, not a sign-in problem. */
 export const retryNote = "connection problem, retrying…";

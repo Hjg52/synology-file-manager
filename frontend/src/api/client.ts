@@ -9,7 +9,7 @@ export type ErrorCode =
   | "INVALID_CREDENTIALS" | "OTP_REQUIRED" | "OTP_INVALID" | "OTP_ENFORCED"
   | "ACCOUNT_DISABLED" | "PASSWORD_EXPIRED" | "IP_BLOCKED" | "TOO_MANY_ATTEMPTS"
   | "UNAUTHENTICATED" | "SESSION_EXPIRED" | "FORBIDDEN" | "CSRF_FAILED" | "ACCESS_DENIED_EDGE" | "EDGE_UNAVAILABLE"
-  | "NOT_FOUND" | "INVALID_REQUEST" | "INVALID_PATH" | "CONFLICT" | "EXISTS" | "LOCKED" | "BUSY" | "INTERNAL" | "NETWORK";
+  | "NOT_FOUND" | "INVALID_REQUEST" | "INVALID_PATH" | "CONFLICT" | "EXISTS" | "EXISTS_FOLDER" | "LOCKED" | "BUSY" | "INTERNAL" | "NETWORK";
 
 export class ApiError extends Error {
   constructor(public code: ErrorCode, message: string, public status: number) {
