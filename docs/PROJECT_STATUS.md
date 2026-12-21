@@ -1,6 +1,6 @@
 # Project status
 
-_Last updated: 2026-12-21 (v0.9.1)_
+_Last updated: 2026-12-21 (v0.10.0)_
 
 ## Where we are
 Live on the DS223 behind Cloudflare Tunnel + Access since 2026-12-14 (sign-in, browsing, downloads, media). v0.2.0 adds the file-manager features below; they pass automated tests against the fake DSM and a browser walkthrough, but **have not yet been exercised on the real NAS**.
@@ -14,6 +14,7 @@ Live on the DS223 behind Cloudflare Tunnel + Access since 2026-12-14 (sign-in, b
 - v0.3.0: password-locked folders with an optional disguise name, unlocked until the page is reloaded (TD-019); one click opens folders and media, Shift/Ctrl/right click selects (TD-020); home screen icon and web app manifest (TD-021).
 - v0.4.0: encrypted folders (TD-022): a locked folder can be converted in two verified steps so its files are stored AES-256-GCM encrypted on the NAS; browse, view, stream, upload, rename, delete and search inside it; decrypt back; standalone recovery script `scripts/decrypt-vault.mjs`. Upload staging is now encrypted at rest.
 - v0.5.0: panic button (TD-023), PDF/text previews and audio playlists (TD-024), storage dashboard (TD-025).
+- v0.10.0 (TD-041): one-click restore that recreates missing folders and never overwrites, "Restore all", an optional auto-empty timer for Recently deleted (off by default, runs while signed in), and batch rename with a live preview that skips taken names. Tested against the fake DSM; not yet on the real NAS. Check there that "deleted" dates in Recently deleted are right before switching the timer on.
 - v0.9.1 (TD-040): duplicate finder. Lists groups of identical files in a chosen folder (same size, then the NAS's MD5), leaves out locked and encrypted folders, deletes only what is picked and always keeps a copy. Tested against the fake DSM and in Chromium; not yet on the real NAS (how fast the DS223 hashes, and how DSM's Search copes with a very large folder, are unknown).
 - v0.9.0 (TD-039): text editor for plain text files up to 1 MB (Edit in the text preview). Saves through the upload path, asks before replacing a file that changed on the NAS, keeps line endings and encoding, works inside unlocked and encrypted folders. Also fixes uploads landing unencrypted in an encrypted folder that was locked while they ran. Tested against the fake DSM and in Chromium; not yet on the real NAS or an iPhone.
 - v0.8.0 (TD-038): interaction polish. Properties and download unfold inside the row, one-hand phone layout (New button and selection toolbar at the bottom, menus as bottom sheets), 40-44px touch targets, sorting in grid view, instant favourites with rollback, deletions dimmed until the NAS confirms, next pages load while scrolling, error and slow-loading states. Fixes: a double click could download the file above the one clicked; unlocking a folder again after "Lock all" jumped to the top. Checked in Chromium at 320, 375, 820 and 1280 px against the fake DSM; not yet on a real iPhone or the NAS.

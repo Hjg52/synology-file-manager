@@ -22,6 +22,11 @@ Mutating requests (`POST`, `PUT`, `DELETE`) must send `X-CSRF-Token` (the value 
 | GET | `/api/files/archive` | cookie | Query: `r` (repeat for several, ≤200). Folders or several items as one zip built by DSM. Always an attachment. |
 | POST | `/api/files/folder` | cookie + CSRF | `{parent, name}` → `{item}`. |
 | POST | `/api/files/rename` | cookie + CSRF | `{path, name}` → `{item}`. Shared folders can't be renamed here. |
+| POST | `/api/files/rename-batch` | cookie + CSRF | `{items: [{path, name}] (≤500), dryRun}` → `{results: [{path, status, message?}]}`, status `ok` (dry run), `renamed`, `same`, `taken`, `invalid`, `folder`, `missing` or `failed`. Never overwrites. |
+| POST | `/api/files/trash/restore` | cookie + CSRF | `{paths[≤50]}` in a Recycle Bin → `{results: [{path, status: "restored"\|"renamed"\|"failed", to?, message?}]}`. |
+| GET, POST | `/api/files/trash/settings` | cookie (+ CSRF) | Auto-empty timer: `{days: 7-365 \| null}`. |
+| POST | `/api/files/trash/expired` | cookie + CSRF | `{days}` → `{files, bytes, more}`: what the timer would remove now. Changes nothing. |
+| POST | `/api/files/trash/auto` | cookie + CSRF | Runs the caller's timer if it is on and 24 h have passed → `{started}`. |
 | POST | `/api/files/transfer` | cookie + CSRF | `{paths[≤500], dest, mode: "copy"\|"move", overwrite?}` → `{taskId}`. Without `overwrite`, an existing name fails the task with 409 `CONFLICT`. |
 | POST | `/api/files/delete` | cookie + CSRF | `{paths[≤500]}` → `{taskId}`. Recursive. Shared folders refused. |
 | GET | `/api/files/tasks/:id` | cookie | `{kind, finished, progress (0..1), current?}`. DSM errors surface here (403/404/409...). Task ids are opaque and only valid for the session that started them. |

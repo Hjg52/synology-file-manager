@@ -25,6 +25,7 @@ import { fileRoutes } from "./routes/files.js";
 import { systemRoutes } from "./routes/system.js";
 import { opsRoutes } from "./routes/ops.js";
 import { lockRoutes } from "./routes/locks.js";
+import { trashRoutes } from "./routes/trash.js";
 import { storageRoutes } from "./routes/storage.js";
 import { duplicateRoutes } from "./routes/duplicates.js";
 import { TaskRegistry } from "./ops/tasks.js";
@@ -253,6 +254,7 @@ export async function buildApp(deps: AppDeps): Promise<{ app: FastifyInstance; s
   await app.register(fileRoutes(services), { prefix: "/api/files" });
   await app.register(opsRoutes(services), { prefix: "/api/files" });
   await app.register(lockRoutes(services), { prefix: "/api/files/locks" });
+  await app.register(trashRoutes(services), { prefix: "/api/files/trash" });
   await app.register(storageRoutes(services), { prefix: "/api/files/storage" });
   await app.register(duplicateRoutes(services), { prefix: "/api/files/duplicates" });
 

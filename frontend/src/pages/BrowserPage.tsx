@@ -18,6 +18,7 @@ import { DuplicatesDialog, type DuplicateRun } from "../components/DuplicatesDia
 import { PasskeysDialog } from "../components/PasskeysDialog";
 import { DevicesDialog } from "../components/DevicesDialog";
 import { TrashDialog } from "../components/TrashDialog";
+import { BatchRenameDialog } from "../components/BatchRenameDialog";
 import { FileIcon, fileKind } from "../components/FileIcon";
 import { GridThumb, ListThumb } from "../components/Thumb";
 import { TextEditor } from "../components/TextEditor";
@@ -80,6 +81,8 @@ export function BrowserPage() {
   const fileInput = useRef<HTMLInputElement>(null);
 
   useEffect(() => localStorage.setItem("view", view), [view]);
+  // The Recently deleted timer, if it's on, runs at most once a day while signed in (TD-041).
+  useEffect(() => void endpoints.trashAuto().catch(() => undefined), []);
   useEffect(() => {
     setFilter("");
     setCursor(null);
@@ -210,6 +213,7 @@ export function BrowserPage() {
 
   // --- Actions ----------------------------------------------------------------
   const refreshList = () => qc.invalidateQueries({ queryKey: ["list"] });
+  const renameItems = (list: FileItem[]) => setDialog(list.length === 1 ? { type: "rename", item: list[0]! } : { type: "batchRename", items: list });
   const downloadItems = (list: FileItem[]) => {
     if (list.length === 1 && !list[0]!.isDir) return download(list[0]!);
     navigateTo(endpoints.archiveUrl(list.map((i) => i.ref)));
@@ -330,9 +334,9 @@ export function BrowserPage() {
       } else if ((e.key === "Delete" || (e.key === "Backspace" && e.metaKey)) && selection.length && !atRoot) {
         e.preventDefault();
         setDialog({ type: "delete", items: selection });
-      } else if (e.key === "F2" && selection.length === 1 && !atRoot) {
+      } else if (e.key === "F2" && selection.length && !atRoot) {
         e.preventDefault();
-        setDialog({ type: "rename", item: selection[0]! });
+        renameItems(selection);
       }
     }
     window.addEventListener("keydown", onKey);
@@ -743,7 +747,7 @@ export function BrowserPage() {
                 onDownload={() => downloadItems(selection)}
                 onCopy={() => setDialog({ type: "transfer", mode: "copy", items: selection })}
                 onMove={() => setDialog({ type: "transfer", mode: "move", items: selection })}
-                onRename={selection.length === 1 ? () => setDialog({ type: "rename", item: selection[0]! }) : undefined}
+                onRename={() => renameItems(selection)}
                 onDelete={() => setDialog({ type: "delete", items: selection })}
               />
             )}
@@ -783,7 +787,7 @@ export function BrowserPage() {
           onDownload={() => downloadItems(menu.items)}
           detailsOpen={menu.items.length === 1 && details?.path === menu.items[0]!.path}
           onDetails={() => toggleDetails(menu.items[0]!)}
-          onRename={() => setDialog({ type: "rename", item: menu.items[0]! })}
+          onRename={() => renameItems(menu.items)}
           onCopy={() => setDialog({ type: "transfer", mode: "copy", items: menu.items })}
           onMove={() => setDialog({ type: "transfer", mode: "move", items: menu.items })}
           onDelete={() => setDialog({ type: "delete", items: menu.items })}
@@ -832,6 +836,16 @@ export function BrowserPage() {
           }}
         />
       )}
+      {dialog?.type === "batchRename" && (
+        <BatchRenameDialog
+          items={dialog.items}
+          onRenamed={() => {
+            clearSelection();
+            if (search) void results.refetch();
+          }}
+          onClose={() => setDialog(null)}
+        />
+      )}
       {dialog?.type === "delete" && (
         <ConfirmDialog
           title={dialog.items.length === 1 ? `Delete ${dialog.items[0]!.isDir ? "folder" : "file"}?` : `Delete ${dialog.items.length} items?`}
@@ -848,7 +862,7 @@ export function BrowserPage() {
           ) : (
             <p>{dialog.items.length} items, including everything inside any folders, will be deleted from your NAS.</p>
           )}
-          <p className="mt-2">If the shared folder has a Recycle Bin enabled in DSM, deleted items can be restored from there.</p>
+          <p className="mt-2">If the shared folder has a Recycle Bin enabled in DSM, you can restore deleted items from Recently deleted.</p>
         </ConfirmDialog>
       )}
       {dialog?.type === "transfer" && (
@@ -926,6 +940,7 @@ export function BrowserPage() {
 type Dialog =
   | { type: "newFolder" }
   | { type: "rename"; item: FileItem }
+  | { type: "batchRename"; items: FileItem[] }
   | { type: "delete"; items: FileItem[] }
   | { type: "transfer"; mode: "copy" | "move"; items: FileItem[] }
   | { type: "error"; message: string }
@@ -1008,7 +1023,7 @@ function SelectionBar(p: {
   onDownload: () => void;
   onCopy: () => void;
   onMove: () => void;
-  onRename?: () => void;
+  onRename: () => void;
   onDelete: () => void;
 }) {
   const actions = [
@@ -1018,7 +1033,7 @@ function SelectionBar(p: {
       : [
           { label: "Copy to", icon: Copy, run: p.onCopy },
           { label: "Move to", icon: FolderInput, run: p.onMove },
-          ...(p.onRename ? [{ label: "Rename", icon: Pencil, run: p.onRename }] : []),
+          { label: "Rename", icon: Pencil, run: p.onRename },
           { label: "Delete", icon: Trash2, run: p.onDelete, danger: true },
         ]),
   ];
@@ -1444,11 +1459,9 @@ function ContextMenu(p: {
         {!p.readOnly && (
           <>
             {rule}
-            {one && (
-              <button role="menuitem" className={MENU_BTN} onClick={p.onRename}>
-                <Pencil size={15} /> Rename
-              </button>
-            )}
+            <button role="menuitem" className={MENU_BTN} onClick={p.onRename}>
+              <Pencil size={15} /> {one ? "Rename" : `Rename ${p.items.length} items…`}
+            </button>
             <button role="menuitem" className={MENU_BTN} onClick={p.onCopy}>
               <Copy size={15} /> Copy to…
             </button>

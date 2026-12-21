@@ -133,3 +133,10 @@ export const trustedBrowsers = sqliteTable(
   },
   (t) => [index("trusted_browsers_user_idx").on(t.username)],
 );
+
+/** Auto-empty timer for Recently deleted (TD-041). No row = off. Holds no file names. */
+export const trashSettings = sqliteTable("trash_settings", {
+  username: text("username").primaryKey(),
+  days: integer("days").notNull(),
+  lastRunAt: integer("last_run_at").notNull(),
+});

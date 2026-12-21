@@ -18,6 +18,8 @@ interface Entry {
   isdir: boolean;
   size?: number;
   content?: string;
+  /** Unix seconds; what DSM reports as "last change time". */
+  ctime?: number;
   mtime?: number;
 }
 
@@ -227,9 +229,11 @@ export class FakeDsm {
         name: e.name,
         path: `${folder}/${e.name}`,
         isdir: e.isdir,
-        additional: { size: e.size ?? 0, type: e.isdir ? "" : e.name.split(".").pop()?.toUpperCase(), time: { mtime: e.mtime ?? 1700000000, crtime: 1690000000 }, perm: { acl: { read: true, write: true, del: true } } },
+        additional: { size: e.size ?? 0, type: e.isdir ? "" : e.name.split(".").pop()?.toUpperCase(), time: { mtime: e.mtime ?? 1700000000, crtime: 1690000000, ctime: e.ctime ?? 1700000000 }, perm: { acl: { read: true, write: true, del: true } } },
       }));
-      return json({ success: true, data: { files, total: files.length, offset: 0 } });
+      const offset = Number(params.get("offset") ?? 0);
+      const limit = Number(params.get("limit") ?? 0) || files.length;
+      return json({ success: true, data: { files: files.slice(offset, offset + limit), total: files.length, offset } });
     }
     if (api === "SYNO.FileStation.List" && method === "getinfo") {
       const paths = JSON.parse(params.get("path") ?? "[]") as string[];
@@ -472,10 +476,12 @@ export class FakeDsm {
     const entry = this.find(path);
     if (!entry) return;
     const to = `${m[1]}/#recycle${m[2]}`;
+    // A rename changes the ctime of the item and of the folder it lands in.
+    const now = Math.floor(Date.now() / 1000);
     // Make the folders on the way, as DSM does.
     let dir = m[1]!;
     for (const seg of ["#recycle", ...dirOf(m[2]!).split("/").filter(Boolean)]) {
-      if (!this.find(`${dir}/${seg}`)) (this.tree[dir] ??= []).push({ name: seg, isdir: true });
+      if (!this.find(`${dir}/${seg}`)) (this.tree[dir] ??= []).push({ name: seg, isdir: true, ctime: now });
       dir = `${dir}/${seg}`;
       this.tree[dir] ??= [];
     }
@@ -485,7 +491,9 @@ export class FakeDsm {
       return this.remove(path);
     }
     if (this.find(to)) this.remove(to);
-    this.tree[dir]!.push(structuredClone(entry));
+    this.tree[dir]!.push({ ...structuredClone(entry), ctime: now });
+    const into = this.find(dir);
+    if (into) into.ctime = now;
     if (entry.isdir) this.moveTree(path, to);
     this.remove(path);
   }
