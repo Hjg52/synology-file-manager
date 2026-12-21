@@ -2,7 +2,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Laptop, Smartphone } from "lucide-react";
 import { endpoints } from "../api/client";
 import { Modal } from "./Dialogs";
-import { Button } from "./ui";
+import { Button, LoadError, SkeletonRows } from "./ui";
 
 const ago = (t: number) => {
   const m = Math.round((Date.now() - t) / 60000);
@@ -24,8 +24,9 @@ export function DevicesDialog({ onClose }: { onClose: () => void }) {
     <Modal title="Signed-in devices" onClose={onClose}>
       <div className="space-y-3 pb-4 text-[13px]">
         <p className="text-ink-2">Everywhere you're signed in right now. Only the device type is kept, never its address.</p>
-        {list.isLoading && <div className="skeleton h-10" />}
-        <ul className="divide-y divide-line rounded-lg border border-line">
+        {list.isLoading && <SkeletonRows rows={2} />}
+        {list.isError && !list.data && <LoadError what="your devices" onRetry={() => void list.refetch()} />}
+        {list.data && <ul className="divide-y divide-line rounded-lg border border-line">
           {list.data?.items.map((d) => {
             const Icon = /iPhone|Android/.test(d.device ?? "") ? Smartphone : Laptop;
             return (
@@ -45,7 +46,7 @@ export function DevicesDialog({ onClose }: { onClose: () => void }) {
               </li>
             );
           })}
-        </ul>
+        </ul>}
       </div>
     </Modal>
   );

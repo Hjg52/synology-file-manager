@@ -12,11 +12,12 @@ const VARIANTS: Record<Variant, string> = {
 
 export const Button = forwardRef<HTMLButtonElement, ButtonHTMLAttributes<HTMLButtonElement> & { variant?: Variant; loading?: boolean; size?: "sm" | "md" }>(
   function Button({ variant = "secondary", loading, size = "md", className = "", children, disabled, ...rest }, ref) {
-    const sz = size === "sm" ? "h-8 px-2.5 text-[13px] gap-1.5" : "h-9 px-3.5 text-sm gap-2";
+    // Fitts's law: fingers get taller targets than a mouse pointer does.
+    const sz = size === "sm" ? "h-8 px-2.5 text-[13px] gap-1.5 pointer-coarse:h-10" : "h-9 px-3.5 text-sm gap-2 pointer-coarse:h-11";
     return (
       <button
         ref={ref}
-        className={`inline-flex items-center justify-center rounded-lg font-medium transition-colors ${sz} ${VARIANTS[variant]} ${className}`}
+        className={`inline-flex items-center justify-center press rounded-lg font-medium ${sz} ${VARIANTS[variant]} ${className}`}
         disabled={disabled || loading}
         {...rest}
       >
@@ -34,7 +35,7 @@ export const IconButton = forwardRef<HTMLButtonElement, ButtonHTMLAttributes<HTM
         ref={ref}
         aria-label={label}
         title={label}
-        className={`inline-flex h-8 w-8 items-center justify-center rounded-lg transition-colors ${
+        className={`press inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg pointer-coarse:h-11 pointer-coarse:w-10 ${
           active ? "bg-surface-2 text-ink" : "text-ink-3 hover:bg-surface-2 hover:text-ink"
         } ${className}`}
         {...rest}
@@ -79,9 +80,35 @@ export function Logo({ className = "" }: { className?: string }) {
 export function Notice({ tone = "info", title, children }: { tone?: "info" | "danger"; title: string; children?: ReactNode }) {
   const cls = tone === "danger" ? "border-danger/30 bg-danger-soft" : "border-line bg-surface-2";
   return (
-    <div role={tone === "danger" ? "alert" : "status"} className={`rounded-lg border px-3.5 py-3 text-sm ${cls}`}>
+    <div role={tone === "danger" ? "alert" : "status"} className={`reveal-down rounded-lg border px-3.5 py-3 text-sm ${cls}`}>
       <p className={`font-medium ${tone === "danger" ? "text-danger" : "text-ink"}`}>{title}</p>
       {children && <div className="mt-1 text-ink-2">{children}</div>}
+    </div>
+  );
+}
+
+/** A list that couldn't be loaded: never leave it looking empty or still loading. */
+export function LoadError({ what, onRetry }: { what: string; onRetry: () => void }) {
+  return (
+    <div className="flex items-center justify-between gap-2 rounded-lg border border-danger/30 bg-danger-soft px-3 py-2 text-[13px]" role="alert">
+      <span className="text-danger">Couldn't load {what}.</span>
+      <Button size="sm" onClick={onRetry}>
+        Try again
+      </Button>
+    </div>
+  );
+}
+
+/** Placeholder rows shaped like the list that is coming. Never shows real names. */
+export function SkeletonRows({ rows = 3 }: { rows?: number }) {
+  return (
+    <div className="divide-y divide-line rounded-lg border border-line" role="status" aria-label="Loading">
+      {Array.from({ length: rows }, (_, i) => (
+        <div key={i} className="flex h-12 items-center gap-3 px-3">
+          <div className="skeleton h-6 w-6 rounded-md" />
+          <div className="skeleton h-3" style={{ width: `${55 - i * 9}%` }} />
+        </div>
+      ))}
     </div>
   );
 }
