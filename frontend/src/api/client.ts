@@ -125,6 +125,8 @@ export interface FileItem {
   size?: number;
   modifiedAt?: number;
   createdAt?: number;
+  /** Last change; for items in Recently deleted, when they were deleted. */
+  changedAt?: number;
   ext?: string;
   access?: { read: boolean; write: boolean; delete: boolean };
   /**
@@ -217,6 +219,15 @@ export const endpoints = {
   },
   createFolder: (parent: string, name: string) => api<{ item: FileItem }>("/api/files/folder", { method: "POST", body: { parent, name } }),
   rename: (path: string, name: string) => api<{ item: FileItem }>("/api/files/rename", { method: "POST", body: { path, name } }),
+  /** `dryRun` only checks the names; nothing is renamed. */
+  renameBatch: (items: { path: string; name: string }[], dryRun: boolean) => api<{ results: RenameResult[] }>("/api/files/rename-batch", { method: "POST", body: { items, dryRun } }),
+  trashRestore: (paths: string[]) => api<{ results: RestoreResult[] }>("/api/files/trash/restore", { method: "POST", body: { paths } }),
+  trashSettings: () => api<{ days: number | null }>("/api/files/trash/settings"),
+  trashSetTimer: (days: number | null) => api<{ days: number | null }>("/api/files/trash/settings", { method: "POST", body: { days } }),
+  /** What a timer of `days` would remove now. Changes nothing. */
+  trashExpired: (days: number) => api<{ files: number; bytes: number; more: boolean }>("/api/files/trash/expired", { method: "POST", body: { days } }),
+  /** Lets a timer that is on, and due, do its daily run. */
+  trashAuto: () => api<{ started: boolean }>("/api/files/trash/auto", { method: "POST", body: {} }),
   transfer: (body: { paths: string[]; dest: string; mode: "copy" | "move"; overwrite?: boolean }) => api<{ taskId: string }>("/api/files/transfer", { method: "POST", body }),
   remove: (paths: string[]) => api<{ taskId: string }>("/api/files/delete", { method: "POST", body: { paths } }),
   task: (id: string) => api<TaskStatus>(`/api/files/tasks/${encodeURIComponent(id)}`),
@@ -253,6 +264,13 @@ export const endpoints = {
   thumbUrl: (ref: string, size: "small" | "medium" | "large", v?: number) =>
     `/api/files/thumb?${new URLSearchParams({ r: ref, size, ...(v ? { v: String(v) } : {}) })}`,
 };
+
+export interface RenameResult {
+  path: string;
+  status: "ok" | "renamed" | "same" | "taken" | "invalid" | "folder" | "missing" | "failed";
+  message?: string;
+}
+export type RestoreResult = { path: string; status: "restored" | "renamed"; to: string } | { path: string; status: "failed"; message: string };
 
 export interface VaultJob {
   kind: "encrypt" | "finish" | "decrypt";

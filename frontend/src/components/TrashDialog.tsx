@@ -1,11 +1,12 @@
 import { useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { ChevronLeft, RotateCcw, Trash2 } from "lucide-react";
-import { endpoints, isLocked, type FileItem } from "../api/client";
+import { endpoints, isLocked, type ApiError, type FileItem, type RestoreResult } from "../api/client";
 import { useActivity } from "../lib/activity";
-import { formatBytes } from "../lib/format";
+import { formatBytes, formatDate } from "../lib/format";
 import { FileIcon } from "./FileIcon";
 import { Modal } from "./Dialogs";
+import { TrashTimer } from "./TrashTimer";
 import { Button } from "./ui";
 
 const RECYCLE = "#recycle";
@@ -16,9 +17,9 @@ const parentOf = (p: string) => p.slice(0, p.lastIndexOf("/")) || "/";
 
 /**
  * Recently deleted: DSM's Recycle Bin (the #recycle folder of each shared
- * folder), shown together. Everything goes through the normal list / move /
- * delete routes with your own DSM session, so DSM's permissions apply; if an
- * administrator keeps the Recycle Bin admin-only, it simply doesn't show.
+ * folder), shown together. Everything runs with your own DSM session, so DSM's
+ * permissions apply; if an administrator keeps the Recycle Bin admin-only, it
+ * simply doesn't show.
  */
 export function TrashDialog({ onClose }: { onClose: () => void }) {
   const qc = useQueryClient();
@@ -50,12 +51,22 @@ export function TrashDialog({ onClose }: { onClose: () => void }) {
   });
   const refresh = () => qc.invalidateQueries({ queryKey: ["trash"] });
 
-  const restore = async (item: FileItem) => {
+  const [restoring, setRestoring] = useState(false);
+  const restore = async (items: FileItem[]) => {
     setMsg(undefined);
-    const dest = parentOf(originalOf(item.path));
-    const ok = await activity.runTask("move", `Restore ${item.name}`, () => endpoints.transfer({ paths: [item.path], dest, mode: "move", overwrite: false }));
-    setMsg(ok ? `Restored to ${dest}.` : `Couldn't restore ${item.name}. Its folder may be gone, or something with that name is already there.`);
+    setRestoring(true);
+    const results: RestoreResult[] = [];
+    let stopped = "";
+    try {
+      // In small groups, so no request runs long.
+      for (let i = 0; i < items.length; i += 10) results.push(...(await endpoints.trashRestore(items.slice(i, i + 10).map((x) => x.path))).results);
+    } catch (e) {
+      stopped = (e as ApiError).message;
+    }
+    setMsg([restoreMessage(items, results), stopped].filter(Boolean).join(" "));
+    setRestoring(false);
     void refresh();
+    void qc.invalidateQueries({ queryKey: ["list"] });
   };
   const purge = async (items: FileItem[], what: string) => {
     if (!window.confirm(`Delete ${what} for good? This can't be undone.`)) return;
@@ -77,9 +88,10 @@ export function TrashDialog({ onClose }: { onClose: () => void }) {
         <p className="truncate text-xs text-ink-3">
           from {parentOf(originalOf(item.path))}
           {!item.isDir && item.size !== undefined ? ` · ${formatBytes(item.size)}` : ""}
+          {at === null && item.changedAt ? ` · deleted ${formatDate(item.changedAt)}` : ""}
         </p>
       </button>
-      <Button size="sm" variant="ghost" aria-label={`Restore ${item.name}`} title="Restore" onClick={() => void restore(item)}>
+      <Button size="sm" variant="ghost" aria-label={`Restore ${item.name}`} title="Restore" disabled={restoring} onClick={() => void restore([item])}>
         <RotateCcw size={14} />
       </Button>
       <Button size="sm" variant="ghost" aria-label={`Delete ${item.name} for good`} title="Delete for good" onClick={() => void purge([item], item.name)}>
@@ -92,13 +104,18 @@ export function TrashDialog({ onClose }: { onClose: () => void }) {
     <Modal title="Recently deleted" onClose={onClose} wide>
       <div className="space-y-3 pb-4 text-[13px]">
         {at === null ? (
-          <p className="text-ink-2">Files you delete go to your NAS's Recycle Bin (if it's switched on for that shared folder). Restore puts them back where they were.</p>
+          <p className="text-ink-2">Files you delete go to your NAS's Recycle Bin (if it's switched on for that shared folder). Restore puts them back where they were and never overwrites anything.</p>
         ) : (
           <button className="inline-flex items-center gap-1 text-ink-2 hover:text-ink" onClick={() => setAt(at.endsWith(`/${RECYCLE}`) || parentOf(at).endsWith(`/${RECYCLE}`) ? null : parentOf(at))}>
             <ChevronLeft size={14} /> Back
           </button>
         )}
-        {msg && <p className="text-ink-2">{msg}</p>}
+        {at === null && <TrashTimer />}
+        {(msg || restoring) && (
+          <p className="break-words text-ink-2" role="status">
+            {restoring ? "Restoring…" : msg}
+          </p>
+        )}
         {(overview.isLoading || inside.isLoading) && <div className="skeleton h-10" />}
         {at === null && overview.data?.length === 0 && <p className="text-ink-3">Nothing here. Either nothing has been deleted, or the Recycle Bin is off for your shared folders.</p>}
         {at === null &&
@@ -106,9 +123,14 @@ export function TrashDialog({ onClose }: { onClose: () => void }) {
             <section key={g.share}>
               <div className="mb-1 flex items-center justify-between">
                 <h3 className="font-medium">{g.share.slice(1)}</h3>
-                <Button size="sm" variant="ghost" onClick={() => void purge(g.items, `everything deleted from ${g.share.slice(1)}`)}>
-                  Empty
-                </Button>
+                <span className="flex">
+                  <Button size="sm" variant="ghost" disabled={restoring} onClick={() => void restore(g.items)}>
+                    Restore all
+                  </Button>
+                  <Button size="sm" variant="ghost" onClick={() => void purge(g.items, `everything deleted from ${g.share.slice(1)}`)}>
+                    Empty
+                  </Button>
+                </span>
               </div>
               <ul className="divide-y divide-line rounded-lg border border-line">{g.items.map(row)}</ul>
             </section>
@@ -117,4 +139,25 @@ export function TrashDialog({ onClose }: { onClose: () => void }) {
       </div>
     </Modal>
   );
+}
+
+/** What happened, in one or two sentences. */
+export function restoreMessage(items: Pick<FileItem, "name" | "path">[], results: RestoreResult[]): string {
+  const done = results.filter((r) => r.status !== "failed");
+  const failed = results.filter((r) => r.status === "failed");
+  const nameOf = (p: string) => p.slice(p.lastIndexOf("/") + 1);
+  if (items.length === 1 && results.length === 1) {
+    const r = results[0]!;
+    if (r.status === "failed") return `Couldn't restore ${items[0]!.name}. ${r.message}`;
+    const to = parentOf(r.to);
+    if (r.status === "restored") return `Restored to ${to}.`;
+    return nameOf(r.to) === items[0]!.name
+      ? `Restored to ${to}. Files whose name was taken came back with “(restored)” in their name.`
+      : `Restored to ${to} as ${nameOf(r.to)}, because its old name is taken.`;
+  }
+  const parts: string[] = [];
+  if (done.length) parts.push(`Restored ${done.length} ${done.length === 1 ? "item" : "items"}.`);
+  if (done.some((r) => r.status === "renamed")) parts.push("Where a name was taken, the restored file has “(restored)” in its name.");
+  if (failed.length) parts.push(`${failed.length} couldn't be restored: ${[...new Set(failed.map((r) => r.message))].join(" ")}`);
+  return parts.join(" ");
 }
