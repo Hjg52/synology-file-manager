@@ -34,6 +34,7 @@ const UploadCreate = z.object({
   mtime: z.number().int().min(0).max(4_102_444_800_000).optional(),
   overwrite: z.boolean().default(false),
 });
+const UploadCheck = z.object({ dest: DsmPath, names: z.array(FileName).min(1).max(200) });
 const ChunkQuery = z.object({ offset: z.coerce.number().int().min(0).max(2 ** 50) });
 const ChunkHeaders = z.object({
   /** Decoded length of the chunk. Required when the body is compressed; defaults to Content-Length. */
@@ -243,11 +244,47 @@ export const opsRoutes =
     });
 
     // --- Chunked uploads ----------------------------------------------------
+    /**
+     * What already has each of these names in `dest`, in the order given. A
+     * hint only: DSM still refuses to overwrite when the file is saved. `dest`
+     * must have been through guardPath.
+     */
+    const existing = async (req: FastifyRequest, dest: string, v: Awaited<ReturnType<typeof vaultAt>>, names: string[]): Promise<("file" | "folder" | null)[]> => {
+      if (v) {
+        return names.map((n) => {
+          const e = s.vaults!.find(v.idx, v.rel ? `${v.rel}/${n}` : n);
+          return e ? (e.dir ? "folder" : "file") : null;
+        });
+      }
+      const found = await files()
+        .getInfos(dsmOf(req), names.map((n) => `${dest}/${n}`))
+        .catch((e: unknown) => {
+          // Not allowed to look: say nothing, and let DSM decide when the file is saved.
+          if (e instanceof AppError && (e.code === "FORBIDDEN" || e.code === "NOT_FOUND")) return [];
+          throw e;
+        });
+      // Same view as a listing: a disguised locked folder's real name isn't there.
+      const { items } = await presentItems(s, req, found);
+      const kinds = new Map(items.map((i) => [i.name.normalize("NFC"), i.isDir ? ("folder" as const) : ("file" as const)]));
+      return names.map((n) => kinds.get(n) ?? null);
+    };
+
+    app.post("/uploads/check", async (req) => {
+      const b = UploadCheck.parse(req.body);
+      await guardPath(s, req, b.dest);
+      return { existing: await existing(req, b.dest, await vaultAt(s, req, b.dest), b.names) };
+    });
+
     app.post("/uploads", async (req) => {
       const b = UploadCreate.parse(req.body);
       await guardPath(s, req, b.dest);
       const v = await vaultAt(s, req, b.dest);
       if (v && v.rel && !s.vaults!.find(v.idx, v.rel)?.dir) throw new AppError("NOT_FOUND", "That folder doesn't exist.");
+      if (!b.overwrite) {
+        const [kind] = await existing(req, b.dest, v, [b.name]);
+        if (kind === "folder") throw new AppError("EXISTS_FOLDER", "A folder with this name already exists here.");
+        if (kind) throw new AppError("EXISTS", "A file with this name already exists here.");
+      }
       return s.uploads!.create(req.appSession!.id, req.appSession!.username, b);
     });
 

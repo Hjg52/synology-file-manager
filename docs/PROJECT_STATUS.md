@@ -1,6 +1,6 @@
 # Project status
 
-_Last updated: 2026-12-21 (v0.8.0)_
+_Last updated: 2026-12-21 (v0.8.1)_
 
 ## Where we are
 Live on the DS223 behind Cloudflare Tunnel + Access since 2026-12-14 (sign-in, browsing, downloads, media). v0.2.0 adds the file-manager features below; they pass automated tests against the fake DSM and a browser walkthrough, but **have not yet been exercised on the real NAS**.
@@ -18,6 +18,7 @@ Live on the DS223 behind Cloudflare Tunnel + Access since 2026-12-14 (sign-in, b
 - v0.7.2 (TD-037): multi-file uploads no longer go strictly two at a time. How many files send at once adapts to size (2 large files, up to 12 small ones), chunk requests are shared fairly across files, a file frees its place once its data has arrived (not after the NAS has saved it), and the NAS saves up to 4 small or 2 large files at once. Unit-tested; not yet on the real NAS.
 - v0.7.1 (TD-036): fixes random "Invalid Cloudflare Access token" errors during multi-file uploads. Access signing keys are refreshed in the background every 5 min, a failed refresh keeps the last good keys (up to 24 h), and when no keys can be fetched the app answers 503 `EDGE_UNAVAILABLE` (retried by the upload, shown as "connection problem, retrying…") instead of "invalid token". Tested with unit tests (failing, hanging and rotated key endpoints); not yet on the real NAS.
 - v0.7.0 (TD-035): faster, safer transfers. Uploads: 8 MiB chunks sent 3 at a time, any order; SHA-256 per chunk; gzip for compressible file types; automatic retries with backoff and offline wait; resume after Retry, reload or re-sign-in (only missing chunks sent); push to DSM retried; stored copy verified with DSM's MD5 (`UPLOAD_VERIFY`); speed and time left shown. Downloads: resumable with ETag/Last-Modified + If-Range, Range for encrypted folders too. App files pre-compressed (brotli/gzip); index.html no longer cached for an hour. Tested against the fake DSM and in Chromium (throttled and offline); DSM's MD5 API not yet tried on the real NAS (falls back to a size check if it fails).
+- v0.8.1 (TD-035): duplicate names are found before an upload starts, with a choice of Replace or Add as well (saved as name-1, name-2, …) before any data is sent. Automated tests and a browser walkthrough against the fake DSM; not yet on the real NAS.
 - v0.6.4 (TD-034): signed-in devices list with per-device sign out; "Lock now" relocks the folder on all your devices; Recently deleted (DSM Recycle Bin: restore / delete for good), with locked folders' deleted files kept hidden; PIN confirm box no longer loses focus on iPhone.
 - v0.6.3: the page reloads itself once when the server reports a newer version (home-screen apps kept running old code after NAS updates).
 - v0.6.2: Bitwarden (no-PRF) passkeys work via a browser-held non-extractable key plus a PIN, this device only (TD-033); 5 wrong unlocks delete a passkey; browser-key passkeys need password + code after 30 days unused; clearer error names the passkey provider.
