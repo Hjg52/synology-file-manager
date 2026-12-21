@@ -39,7 +39,7 @@ export function GridThumb({ item }: { item: FileItem }) {
           alt=""
           loading="lazy"
           decoding="async"
-          className={`h-full w-full object-cover transition-opacity duration-200 ${loaded ? "opacity-100" : "opacity-0"}`}
+          className={`h-full w-full object-cover ${loaded ? "reveal-up" : "opacity-0"}`}
           onLoad={() => setLoaded(true)}
           onError={() => setFailed(true)}
         />

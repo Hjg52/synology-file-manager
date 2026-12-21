@@ -6,7 +6,7 @@ import { Transform, type Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { createGunzip } from "node:zlib";
 import type { Logger } from "pino";
-import { AppError } from "../errors.js";
+import { AppError, changedError } from "../errors.js";
 import type { DsmSession } from "../synology/client.js";
 import { safeErr } from "../synology/client.js";
 import type { FileStation } from "../synology/filestation.js";
@@ -35,6 +35,8 @@ export const CHUNK_SIZE = 8 * 1024 * 1024;
 export const CHUNK_BODY_LIMIT = CHUNK_SIZE + 1024 * 1024;
 /** Chunks of one upload being written at the same time. */
 export const PARALLEL_CHUNKS = 4;
+/** `expectSha256` is for small, editable files: a NAS copy longer than this can't be the one that was opened. */
+const EXPECT_MAX_BYTES = 2 * 1024 * 1024;
 const FREE_SPACE_HEADROOM = 512 * 1024 * 1024;
 /** Uploads of one session still receiving data, and in all (receiving, saving or verifying). */
 const MAX_RECEIVING_PER_SESSION = 16;
@@ -88,6 +90,10 @@ interface Upload {
   size: number;
   mtime?: number;
   overwrite: boolean;
+  /** Replace the NAS copy only if it still has this SHA-256 (text editor). */
+  expectSha256?: string;
+  /** May be picked up again by a later create() of the same file. */
+  resume: boolean;
   chunkSize: number;
   /** SHA-256 of each received chunk's plaintext; undefined = not received. */
   digests: (Buffer | undefined)[];
@@ -114,6 +120,8 @@ export interface StagedUpload {
   size: number;
   mtime?: number;
   overwrite: boolean;
+  /** Fail with CHANGED unless the file being replaced has this SHA-256. */
+  expectSha256?: string;
   /** Opens the staged plaintext (decrypted on the fly, re-checked against the chunk hashes). */
   open: () => Readable;
 }
@@ -195,12 +203,15 @@ export class UploadManager {
    * account, folder, name, size and modified time), e.g. after a page reload
    * or a new sign-in. The caller has already checked the destination.
    */
-  async create(owner: string, username: string, input: { dest: string; name: string; size: number; mtime?: number; overwrite: boolean }): Promise<UploadStatus> {
+  async create(owner: string, username: string, input: { dest: string; name: string; size: number; mtime?: number; overwrite: boolean; expectSha256?: string; resume?: boolean }): Promise<UploadStatus> {
     if (input.size > this.opts.maxBytes) {
       throw new AppError("INVALID_REQUEST", `Files larger than ${formatBytes(this.opts.maxBytes)} can't be uploaded here.`);
     }
+    const resume = input.resume ?? true;
     const resumable = [...this.uploads.values()].find(
       (u) =>
+        resume &&
+        u.resume &&
         u.state === "receiving" &&
         u.username === username &&
         u.dest === input.dest &&
@@ -238,6 +249,7 @@ export class UploadManager {
       owner,
       username,
       ...input,
+      resume,
       chunkSize: this.chunkSize,
       digests: new Array<Buffer | undefined>(chunks).fill(undefined),
       writing: new Set(),
@@ -337,7 +349,7 @@ export class UploadManager {
       const check = this.verifier(u, (hex) => (md5 = hex));
       return createReadStream(u.file).pipe(ctrAt(true, u.key, u.iv, 0)).pipe(check);
     };
-    const staged: StagedUpload = { dest: u.dest, name: u.name, size: u.size, mtime: u.mtime, overwrite: u.overwrite, open };
+    const staged: StagedUpload = { dest: u.dest, name: u.name, size: u.size, mtime: u.mtime, overwrite: u.overwrite, expectSha256: u.expectSha256, open };
     const p = this.pushGate
       .run(pushWeight(u.size), async () => {
         if (push) {
@@ -457,6 +469,9 @@ export class UploadManager {
   /** Stream to DSM (retrying if the connection drops), then check the stored copy. */
   private async pushPlain(u: Upload, dsm: DsmSession, staged: StagedUpload, md5: () => string | undefined): Promise<void> {
     const target = `${u.dest}/${u.name}`;
+    // DSM can't replace a file conditionally, so check right before writing. A
+    // change in the moment between the two would still be overwritten.
+    if (u.expectSha256) await this.assertUnchanged(dsm, target, u.expectSha256);
     for (let attempt = 1; ; attempt++) {
       try {
         await this.files.upload(dsm, { ...staged, timeoutMs: this.opts.pushTimeoutMs });
@@ -479,6 +494,23 @@ export class UploadManager {
     if ((await this.verifyOnNas(u, dsm, target, md5())) === "mismatch") {
       throw new AppError("INTERNAL", "The copy saved on the NAS doesn't match what you uploaded. Upload it again (choose Replace).");
     }
+  }
+
+  /** Reads the NAS copy (a small text file) and fails with CHANGED unless it has this SHA-256. */
+  private async assertUnchanged(dsm: DsmSession, target: string, sha256: string): Promise<void> {
+    const info = await this.files.getInfo(dsm, target).catch((err: unknown) => {
+      throw err instanceof AppError && err.code === "NOT_FOUND" ? changedError(false) : err;
+    });
+    if (info.isDir || (info.size ?? 0) > EXPECT_MAX_BYTES) throw changedError(true);
+    const { body } = await this.files.download(dsm, target);
+    const hash = createHash("sha256");
+    let seen = 0;
+    for await (const part of body as AsyncIterable<Buffer>) {
+      seen += part.length;
+      if (seen > EXPECT_MAX_BYTES) break; // leaving the loop closes the download
+      hash.update(part);
+    }
+    if (seen > EXPECT_MAX_BYTES || hash.digest("hex") !== sha256) throw changedError(true);
   }
 
   private async verifyOnNas(u: Upload, dsm: DsmSession, target: string, md5: string | undefined): Promise<"ok" | "mismatch"> {

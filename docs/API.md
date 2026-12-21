@@ -16,12 +16,17 @@ Mutating requests (`POST`, `PUT`, `DELETE`) must send `X-CSRF-Token` (the value 
 | GET | `/api/files/shares` | cookie | Query: `offset, limit (≤1000), sortBy (name|mtime), sortDir`. → `{items, total, offset}` |
 | POST | `/api/files/list` | cookie + CSRF | Body: `{path, offset?, limit?, sortBy? (name|size|mtime|type), sortDir?}`. POST so folder names stay out of URLs. |
 | GET | `/api/files/download` | cookie | Query: `r` (item ref). Streams the file as an attachment with `Content-Length`, `Accept-Ranges`, `ETag` and `Last-Modified` (from DSM's size + mtime). `Range` (one range) → 206; `If-Range` that doesn't match → whole file (200), so a resumed download never mixes versions. Encrypted-folder files also carry `Repr-Digest: sha-256=:…:`. |
-| GET | `/api/files/stream` | cookie | Query: `r`. Inline media for the viewer (allow-listed image/video/audio types only; never SVG/HTML). Honours `Range` (passes DSM's 206 through, or slices the stream itself if DSM ignores Range). Sandboxed CSP. |
+| GET | `/api/files/stream` | cookie | Query: `r`. Bytes for the viewer. Allow-listed image/video/audio types are sent inline (never SVG/HTML); PDF, text, `docx/docm/xlsx/xlsm/pptx/pptm`, `epub`, `zip/cbz` and `heic/heif` as `application/octet-stream` attachments that only the app's own readers use. Other types: 400. Honours `Range` (passes DSM's 206 through, or slices the stream itself if DSM ignores Range). Sandboxed CSP. |
 | GET | `/api/files/thumb` | cookie | Query: `r`, `size` (`small`/`medium`/`large`), optional `v` (mtime cache-buster). DSM-generated JPEG via `SYNO.FileStation.Thumb`. Max 4 concurrent DSM thumbnail jobs. |
 
 | GET | `/api/files/archive` | cookie | Query: `r` (repeat for several, ≤200). Folders or several items as one zip built by DSM. Always an attachment. |
 | POST | `/api/files/folder` | cookie + CSRF | `{parent, name}` → `{item}`. |
 | POST | `/api/files/rename` | cookie + CSRF | `{path, name}` → `{item}`. Shared folders can't be renamed here. |
+| POST | `/api/files/rename-batch` | cookie + CSRF | `{items: [{path, name}] (≤500), dryRun}` → `{results: [{path, status, message?}]}`, status `ok` (dry run), `renamed`, `same`, `taken`, `invalid`, `folder`, `missing` or `failed`. Never overwrites. |
+| POST | `/api/files/trash/restore` | cookie + CSRF | `{paths[≤50]}` in a Recycle Bin → `{results: [{path, status: "restored"\|"renamed"\|"failed", to?, message?}]}`. |
+| GET, POST | `/api/files/trash/settings` | cookie (+ CSRF) | Auto-empty timer: `{days: 7-365 \| null}`. |
+| POST | `/api/files/trash/expired` | cookie + CSRF | `{days}` → `{files, bytes, more}`: what the timer would remove now. Changes nothing. |
+| POST | `/api/files/trash/auto` | cookie + CSRF | Runs the caller's timer if it is on and 24 h have passed → `{started}`. |
 | POST | `/api/files/transfer` | cookie + CSRF | `{paths[≤500], dest, mode: "copy"\|"move", overwrite?}` → `{taskId}`. Without `overwrite`, an existing name fails the task with 409 `CONFLICT`. |
 | POST | `/api/files/delete` | cookie + CSRF | `{paths[≤500]}` → `{taskId}`. Recursive. Shared folders refused. |
 | GET | `/api/files/tasks/:id` | cookie | `{kind, finished, progress (0..1), current?}`. DSM errors surface here (403/404/409...). Task ids are opaque and only valid for the session that started them. |
@@ -29,9 +34,10 @@ Mutating requests (`POST`, `PUT`, `DELETE`) must send `X-CSRF-Token` (the value 
 | POST | `/api/files/search` | cookie + CSRF | `{path, query}` → `{searchId}`. Recursive DSM search (`SYNO.FileStation.Search`) as the user. |
 | GET | `/api/files/search/:id` | cookie | Query `offset, limit (≤500)` → `{finished, items, total, offset}`. Poll until `finished`. |
 | DELETE | `/api/files/search/:id` | cookie + CSRF | Stops and cleans the DSM search. |
-| POST | `/api/files/uploads` | cookie + CSRF | `{dest, name, size, mtime?, overwrite?}` → upload status (incl. `chunkSize`, `doneChunks`). Checks the size limit and staging space. If the same account has an unfinished upload of the same file (folder, name, size, mtime) it is returned instead, so the client resumes it. |
+| POST | `/api/files/uploads/check` | cookie + CSRF | `{dest, names[1..200]}` → `{existing: ("file"\|"folder"\|null)[]}`, in the order given. Asked before uploading so Replace comes first. Follows folder locks like a listing; names the user can't see come back as `null`. |
+| POST | `/api/files/uploads` | cookie + CSRF | `{dest, name, size, mtime?, overwrite?, expectSha256?, resume?}` → upload status (incl. `chunkSize`, `doneChunks`). Without `overwrite`, a name already taken is refused before any data is sent: 409 `EXISTS` for a file, 409 `EXISTS_FOLDER` for a folder. Checks the size limit and staging space. If the same account has an unfinished upload of the same file (folder, name, size, mtime) it is returned instead, so the client resumes it, unless `resume: false`. `expectSha256` (text editor): replace the file only if the NAS copy still has this SHA-256; otherwise the upload ends in state `error` with code `CHANGED` and nothing is written. |
 | PUT | `/api/files/uploads/:id?offset=N` | cookie + CSRF | One chunk, `application/octet-stream`. `offset` is a multiple of `chunkSize` (8 MiB); length is exactly `chunkSize` (last chunk: the rest). Chunks may arrive in any order, up to 4 at once (503 `BUSY` beyond that). Headers: `X-Chunk-SHA256` (base64 SHA-256 of the decoded bytes; mismatch → 400, resend), `Content-Encoding: gzip` optional with `X-Chunk-Length` (decoded length). A chunk sent again replaces itself. |
-| POST | `/api/files/uploads/:id/complete` | cookie + CSRF | All chunks received: pushes the file to DSM in the background with the user's session (retried if the connection drops), re-checking every chunk's hash, then verifies the stored copy (`UPLOAD_VERIFY`). |
+| POST | `/api/files/uploads/:id/complete` | cookie + CSRF | All chunks received (423 `LOCKED` if the folder was locked meanwhile; the staged data is kept): pushes the file to DSM in the background with the user's session (retried if the connection drops), re-checking every chunk's hash, then verifies the stored copy (`UPLOAD_VERIFY`). |
 | GET | `/api/files/uploads/:id` | cookie | `{id, name, dest, size, received, pushed, chunkSize, doneChunks?, state: receiving\|pushing\|verifying\|done\|error, verified?: md5\|size\|none, error?}` |
 | DELETE | `/api/files/uploads/:id` | cookie + CSRF | Abort and delete the staged data. |
 | GET | `/api/files/favourites` | cookie | `{items: [{path, name, isDir, ref}]}` for the signed-in user. |
@@ -54,6 +60,11 @@ Mutating requests (`POST`, `PUT`, `DELETE`) must send `X-CSRF-Token` (the value 
 | POST | `/api/files/storage/measure/:id/cancel` | cookie + CSRF | Stops it. |
 | POST | `/api/files/storage/big` | cookie + CSRF | `{path, minMb}` → `{id}` (null inside an encrypted folder). |
 | GET | `/api/files/storage/big/:id` | cookie | `{finished, items}`: up to 50 biggest files, locked areas left out. |
+| POST | `/api/files/duplicates` | cookie + CSRF | `{path}` → `{id}`. Starts a read-only duplicate check, replacing this session's last one. |
+| GET | `/api/files/duplicates/:id` | cookie | `{state, files, comparedBytes, compareBytes, found, groups, copies, wasted, skipped, partial, error?}`; state `listing`/`comparing`/`done`/`error`. |
+| GET | `/api/files/duplicates/:id/groups?offset&limit` | cookie | `{groups: [{id, files}], next}`, in the order found (biggest files first). Pass `next` as the next `offset`. |
+| POST | `/api/files/duplicates/:id/check` | cookie + CSRF | `{paths}` (max 500). 409 unless every file is unchanged and an unchanged copy of each stays. Deletes nothing. |
+| POST | `/api/files/duplicates/:id/stop` | cookie + CSRF | Stops it and forgets the results. |
 
 Locked folders appear in listings as `{name: <disguise or real name>, path: "locked:<id>", ref: "", isDir: true, lock: {id, state: "locked"}}`; anything inside them is left out of listings, search, favourites and recents, and every route that takes a path or ref inside one answers `423 LOCKED`. Unlocked ones carry `lock: {id, state: "unlocked", disguise}`, and listings inside them carry `inLock: true`. Inside an encrypted folder listings also carry `encrypted: true`; the internal `.sfm-*` and `<id>.sfm` files are never listed. Copy/move into or out of an encrypted folder answers 409 and zip downloads 400.
 | GET | `/api/files/recents` | cookie | `{items: [{path, name, isDir: false, modifiedAt?, ref}]}`, newest first, max 12, per user. |

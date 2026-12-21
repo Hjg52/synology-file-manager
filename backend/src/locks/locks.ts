@@ -308,9 +308,13 @@ export class FolderLocks {
     return hits.sort((a, b) => b.path.length - a.path.length)[0] ?? null;
   }
 
-  /** True when `path` is at or inside any locked folder, unlocked or not. */
+  /**
+   * True when `path` is at or inside any locked folder, unlocked or not. Items
+   * in the Recycle Bin count by where they came from, so their names stay out
+   * of the audit log and recents too.
+   */
   async inLockedArea(username: string, path: string): Promise<boolean> {
-    return (await this.covering(username, path)) !== null;
+    return (await this.covering(username, fromRecycle(path))) !== null;
   }
 
   /** Refuse if `path` is a locked folder or inside one. */

@@ -1,10 +1,11 @@
 import { useState, type FormEvent } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { Fingerprint, Trash2 } from "lucide-react";
+import { ChevronDown, Fingerprint, Trash2 } from "lucide-react";
 import { ApiError, endpoints } from "../api/client";
 import { addPasskey, passkeysSupported } from "../lib/passkey";
 import { Modal } from "./Dialogs";
-import { Button, Field, Input, Notice } from "./ui";
+import { Button, Field, Input, LoadError, Notice, SkeletonRows } from "./ui";
+import { Collapse } from "./motion";
 import { usePinPrompt } from "./PinPrompt";
 
 const when = (t: number | null) => (t ? new Date(t).toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" }) : "never");
@@ -28,6 +29,7 @@ export function PasskeysDialog({ onClose }: { onClose: () => void }) {
   const qc = useQueryClient();
   const list = useQuery({ queryKey: ["passkeys"], queryFn: endpoints.passkeys });
   const [adding, setAdding] = useState(false);
+  const [help, setHelp] = useState(false);
   const [name, setName] = useState(guessName);
   const [password, setPassword] = useState("");
   const [otp, setOtp] = useState("");
@@ -88,6 +90,8 @@ export function PasskeysDialog({ onClose }: { onClose: () => void }) {
         {list.data && !list.data.available && <Notice tone="danger" title="Passkeys aren't set up on this server (PUBLIC_ORIGIN is missing)." />}
         {!passkeysSupported() && <Notice tone="danger" title="This browser doesn't support passkeys." />}
 
+        {list.isLoading && <SkeletonRows rows={2} />}
+        {list.isError && !list.data && <LoadError what="your passkeys" onRetry={() => void list.refetch()} />}
         {items.length > 0 && (
           <ul className="divide-y divide-line rounded-lg border border-line">
             {items.map((p) => (
@@ -146,12 +150,20 @@ export function PasskeysDialog({ onClose }: { onClose: () => void }) {
             </div>
           </form>
         )}
-        <p className="text-xs text-ink-3">
-          Passkeys from Apple Passwords or Google work on all your devices. Passkeys from Bitwarden and similar apps also need a PIN, only work in the browser or
-          home-screen app where you set them up, and need setting up again after the panic button. A passkey only works on a device that has signed in here with your password and code at least once. After the panic button, every device needs your
-          password and code once more before its passkey works again. If you change your NAS password, passkeys are removed the next time they're used; set them
-          up again.
-        </p>
+        {/* Rarely needed, so it opens in place instead of filling the dialog (Hick's law). */}
+        <div>
+          <button className="press flex w-full items-center gap-1.5 text-left text-ink-2 hover:text-ink pointer-coarse:min-h-11" aria-expanded={help} aria-controls="pk-help" onClick={() => setHelp((h) => !h)}>
+            <ChevronDown size={14} className={`transition-transform ${help ? "" : "-rotate-90"}`} aria-hidden /> Which devices can use a passkey?
+          </button>
+          <Collapse open={help} id="pk-help">
+            <p className="pt-2 text-xs text-ink-3">
+              Passkeys from Apple Passwords or Google work on all your devices. Passkeys from Bitwarden and similar apps also need a PIN, only work in the browser or
+              home-screen app where you set them up, and need setting up again after the panic button. A passkey only works on a device that has signed in here with your password and code at least once. After the panic button, every device needs your
+              password and code once more before its passkey works again. If you change your NAS password, passkeys are removed the next time they're used; set them
+              up again.
+            </p>
+          </Collapse>
+        </div>
       </div>
     </Modal>
   );

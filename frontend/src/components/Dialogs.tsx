@@ -3,7 +3,7 @@ import { useQuery } from "@tanstack/react-query";
 import { ChevronLeft, ChevronRight, Folder, HardDrive, X } from "lucide-react";
 import { ApiError, endpoints } from "../api/client";
 import { pathCrumbs } from "../lib/format";
-import { Button, IconButton, Input } from "./ui";
+import { Button, IconButton, Input, SkeletonRows } from "./ui";
 
 /** Accessible modal: focus moves in, Esc closes, background is inert to clicks. */
 export function Modal({ title, onClose, children, footer, wide }: { title: string; onClose: () => void; children: ReactNode; footer?: ReactNode; wide?: boolean }) {
@@ -31,13 +31,13 @@ export function Modal({ title, onClose, children, footer, wide }: { title: strin
     };
   }, []);
   return (
-    <div className="fixed inset-0 z-[60] flex items-end justify-center bg-black/40 p-0 pb-[env(safe-area-inset-bottom)] sm:items-center sm:p-4" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
+    <div className="fade-in fixed inset-0 z-[60] flex items-end justify-center bg-black/40 p-0 pb-[env(safe-area-inset-bottom)] sm:items-center sm:p-4" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
       <div
         ref={ref}
         role="dialog"
         aria-modal="true"
         aria-labelledby={id}
-        className={`flex max-h-[90dvh] w-full flex-col rounded-t-2xl border border-line bg-surface shadow-pop sm:rounded-2xl ${wide ? "sm:max-w-lg" : "sm:max-w-sm"}`}
+        className={`dialog-in flex max-h-[90dvh] w-full flex-col rounded-t-2xl border border-line bg-surface shadow-pop sm:rounded-2xl ${wide ? "sm:max-w-lg" : "sm:max-w-sm"}`}
       >
         <div className="flex items-center justify-between px-5 pb-2 pt-4">
           <h2 id={id} className="text-[15px] font-semibold">
@@ -48,7 +48,7 @@ export function Modal({ title, onClose, children, footer, wide }: { title: strin
           </IconButton>
         </div>
         <div className="min-h-0 flex-1 overflow-y-auto px-5 pb-2">{children}</div>
-        {footer && <div className="flex justify-end gap-2 px-5 pb-5 pt-3">{footer}</div>}
+        {footer && <div className="flex justify-end gap-2 px-5 pb-5 pt-3 max-sm:*:flex-1">{footer}</div>}
       </div>
     </div>
   );
@@ -158,7 +158,7 @@ export function ConfirmDialog({ title, children, action, danger, onConfirm, onCl
  * Pick a destination folder for copy/move. Browses with the user's own DSM
  * session, so it only shows folders DSM lets them see.
  */
-export function FolderPicker({ title, action, start, exclude, onPick, onClose }: { title: string; action: string; start: string | null; exclude: string[]; onPick: (dest: string) => void; onClose: () => void }) {
+export function FolderPicker({ title, action, start, exclude, onPick, onClose, noun = "Destination" }: { title: string; action: string; start: string | null; exclude: string[]; onPick: (dest: string) => void; onClose: () => void; noun?: string }) {
   const [at, setAt] = useState<string | null>(start);
   const q = useQuery({
     queryKey: ["picker", at],
@@ -202,13 +202,17 @@ export function FolderPicker({ title, action, start, exclude, onPick, onClose }:
           ))}
       </div>
       <ul className="h-72 overflow-y-auto rounded-lg border border-line" aria-label="Folders">
-        {q.isLoading && <li className="p-3 text-[13px] text-ink-3">Loading…</li>}
+        {q.isLoading && (
+          <li className="p-2">
+            <SkeletonRows rows={4} />
+          </li>
+        )}
         {q.error && <li className="p-3 text-[13px] text-danger">{(q.error as ApiError).message}</li>}
         {!q.isLoading && !q.error && folders.length === 0 && <li className="p-3 text-[13px] text-ink-3">No folders here.</li>}
         {folders.map((f) => (
           <li key={f.path}>
             <button
-              className="flex h-10 w-full items-center gap-2.5 border-b border-line px-3 text-left text-[13.5px] last:border-b-0 hover:bg-surface-2 disabled:opacity-40"
+              className="flex h-10 w-full items-center gap-2.5 border-b transition-colors pointer-coarse:h-12 border-line px-3 text-left text-[13.5px] last:border-b-0 hover:bg-surface-2 disabled:opacity-40"
               disabled={blocked(f.path)}
               onClick={() => setAt(f.path)}
             >
@@ -219,7 +223,7 @@ export function FolderPicker({ title, action, start, exclude, onPick, onClose }:
           </li>
         ))}
       </ul>
-      <p className="mt-2 text-xs text-ink-3">{at ? `Destination: ${at}` : "Choose a shared folder, then the folder inside it."}</p>
+      <p className="mt-2 text-xs text-ink-3">{at ? `${noun}: ${at}` : "Choose a shared folder, then the folder inside it."}</p>
     </Modal>
   );
 }

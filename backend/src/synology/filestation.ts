@@ -1,7 +1,7 @@
 import type { Readable } from "node:stream";
 import type { DsmClient, DsmSession, DsmStreamResponse } from "./client.js";
 import { AppError } from "../errors.js";
-import { throwIfTaskError } from "./errors.js";
+import { mapFileStationError, throwIfTaskError } from "./errors.js";
 
 /**
  * File Station operations. Every method requires the caller's own DSM
@@ -16,6 +16,8 @@ export interface FileItem {
   size?: number;
   modifiedAt?: number;
   createdAt?: number;
+  /** Inode change time. For items in a Recycle Bin: when they were put there. */
+  changedAt?: number;
   ext?: string;
   /** DSM's ACL summary for the current user, when DSM provides it. Display hint only. */
   access?: { read: boolean; write: boolean; delete: boolean };
@@ -34,7 +36,7 @@ interface DsmFile {
   additional?: {
     size?: number;
     type?: string;
-    time?: { mtime?: number; crtime?: number };
+    time?: { mtime?: number; crtime?: number; ctime?: number };
     perm?: { acl?: { read?: boolean; write?: boolean; del?: boolean }; is_acl_mode?: boolean; posix?: number };
   };
 }
@@ -54,6 +56,7 @@ function normalise(f: DsmFile): FileItem {
     size: f.isdir ? undefined : a?.size,
     modifiedAt: a?.time?.mtime,
     createdAt: a?.time?.crtime,
+    changedAt: a?.time?.ctime,
     ext: f.isdir ? undefined : (a?.type || extOf(f.name)) || undefined,
     access: acl ? { read: Boolean(acl.read), write: Boolean(acl.write), delete: Boolean(acl.del) } : undefined,
   };
@@ -293,6 +296,43 @@ export class FileStation {
     // getinfo reports a missing item per file (code 408) rather than failing the call.
     if (!f || f.code) throw new AppError("NOT_FOUND", "That file doesn't exist.");
     return normalise(f);
+  }
+
+  /**
+   * Which of these paths exist, by path (List.getinfo with several paths).
+   * Only DSM's "no such file" counts as absent; any other per-item error is
+   * thrown, so "can't tell" is never mistaken for "the name is free".
+   */
+  async existing(session: DsmSession, paths: string[]): Promise<Map<string, FileItem>> {
+    const out = new Map<string, FileItem>();
+    for (let i = 0; i < paths.length; i += 100) {
+      const part = paths.slice(i, i + 100);
+      const d = await this.dsm.call<{ files?: (DsmFile & { code?: number })[] }>(
+        "SYNO.FileStation.List",
+        "getinfo",
+        { path: j(part), additional: j(["size", "time"]) },
+        session,
+      );
+      const files = d.files ?? [];
+      if (files.length !== part.length) throw new AppError("DSM_ERROR", "The NAS gave an incomplete answer. Try again.");
+      files.forEach((f, n) => {
+        if (f.code === 408) return;
+        if (f.code) throw mapFileStationError(f.code);
+        out.set(part[n]!, normalise(f));
+      });
+    }
+    return out;
+  }
+
+  /** Size and times of those of these items that exist, as far as this user can see. Missing and hidden ones are left out. */
+  async getInfos(session: DsmSession, paths: string[]): Promise<FileItem[]> {
+    const d = await this.dsm.call<{ files?: (DsmFile & { code?: number })[] }>(
+      "SYNO.FileStation.List",
+      "getinfo",
+      { path: j(paths), additional: j(["size", "time"]) },
+      session,
+    );
+    return (d.files ?? []).filter((f) => !f.code).map(normalise);
   }
 
   /** Start DSM computing a file's MD5 on the NAS (SYNO.FileStation.MD5). */

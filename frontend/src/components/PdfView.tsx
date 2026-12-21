@@ -56,7 +56,7 @@ export default function PdfView({ fileRef, onReady, onError }: { fileRef: string
     return () => ro.disconnect();
   }, []);
 
-  const btn = "inline-flex h-8 w-8 items-center justify-center rounded-lg text-white/85 hover:bg-white/10 hover:text-white disabled:opacity-30";
+  const btn = "press inline-flex h-8 w-8 pointer-coarse:h-11 pointer-coarse:w-11 items-center justify-center rounded-lg text-white/85 hover:bg-white/10 hover:text-white disabled:opacity-30";
   return (
     <div className="relative flex h-full w-full max-w-4xl flex-col">
       {doc && (
