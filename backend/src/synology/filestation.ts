@@ -295,9 +295,14 @@ export class FileStation {
     return normalise(f);
   }
 
-  /** Which of these items exist, as far as this user can see. Missing and hidden ones are left out. */
+  /** Size and times of those of these items that exist, as far as this user can see. Missing and hidden ones are left out. */
   async getInfos(session: DsmSession, paths: string[]): Promise<FileItem[]> {
-    const d = await this.dsm.call<{ files?: (DsmFile & { code?: number })[] }>("SYNO.FileStation.List", "getinfo", { path: j(paths) }, session);
+    const d = await this.dsm.call<{ files?: (DsmFile & { code?: number })[] }>(
+      "SYNO.FileStation.List",
+      "getinfo",
+      { path: j(paths), additional: j(["size", "time"]) },
+      session,
+    );
     return (d.files ?? []).filter((f) => !f.code).map(normalise);
   }
 

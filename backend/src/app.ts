@@ -26,8 +26,10 @@ import { systemRoutes } from "./routes/system.js";
 import { opsRoutes } from "./routes/ops.js";
 import { lockRoutes } from "./routes/locks.js";
 import { storageRoutes } from "./routes/storage.js";
+import { duplicateRoutes } from "./routes/duplicates.js";
 import { TaskRegistry } from "./ops/tasks.js";
 import { UploadManager } from "./ops/uploads.js";
+import { DuplicateScans } from "./ops/duplicates.js";
 import { FolderLocks, loadLockKey } from "./locks/locks.js";
 import { Vaults } from "./vault/vault.js";
 
@@ -51,6 +53,8 @@ export interface AppDeps {
   lockKey?: Buffer;
   /** Test hook: upload chunk size and DSM MD5 poll interval. */
   uploads?: { chunkSize?: number; verifyPollMs?: number };
+  /** Test hook: duplicate check poll interval and file limit. */
+  duplicates?: { pollMs?: number; maxFiles?: number };
 }
 
 export interface Services {
@@ -65,6 +69,7 @@ export interface Services {
   db: Db;
   tasks: TaskRegistry;
   uploads: UploadManager | null;
+  duplicates: DuplicateScans | null;
   locks: FolderLocks;
   vaults: Vaults | null;
   /** Passkey sign-in; null unless PUBLIC_ORIGIN and SESSION_SECRET are set (TD-031). */
@@ -131,6 +136,7 @@ export async function buildApp(deps: AppDeps): Promise<{ app: FastifyInstance; s
       })
     : null;
   if (uploads) await uploads.init();
+  const duplicates = files ? new DuplicateScans(files, logger, deps.now, deps.duplicates) : null;
 
   const locks = new FolderLocks(db, deps.lockKey ?? loadLockKey(config.FOLDER_LOCK_KEY_FILE ?? join(config.DATA_DIR, "folder-locks.key")), deps.now);
 
@@ -138,7 +144,7 @@ export async function buildApp(deps: AppDeps): Promise<{ app: FastifyInstance; s
 
   const passkeys = crypto && config.publicOrigin && config.SESSION_SECRET ? new Passkeys(db, config.SESSION_SECRET, config.publicOrigin, deps.now) : null;
 
-  const services: Services = { config, dsm, files, sessions, crypto, audit, throttle, cookieName, db, tasks, uploads, locks, vaults, passkeys };
+  const services: Services = { config, dsm, files, sessions, crypto, audit, throttle, cookieName, db, tasks, uploads, duplicates, locks, vaults, passkeys };
 
   app.decorateRequest("edgeIdentity", null);
   app.decorateRequest("appSession", null);
@@ -248,6 +254,7 @@ export async function buildApp(deps: AppDeps): Promise<{ app: FastifyInstance; s
   await app.register(opsRoutes(services), { prefix: "/api/files" });
   await app.register(lockRoutes(services), { prefix: "/api/files/locks" });
   await app.register(storageRoutes(services), { prefix: "/api/files/storage" });
+  await app.register(duplicateRoutes(services), { prefix: "/api/files/duplicates" });
 
   // --- Static frontend (production) -----------------------------------------
   const staticDir = config.STATIC_DIR ? resolve(config.STATIC_DIR) : null;
@@ -275,6 +282,7 @@ export async function buildApp(deps: AppDeps): Promise<{ app: FastifyInstance; s
         }
         await audit.prune(config.AUDIT_RETENTION_DAYS);
         tasks.sweep();
+        duplicates?.sweep();
         await passkeys?.pruneBrowsers();
         await uploads?.sweep();
       } catch (err) {

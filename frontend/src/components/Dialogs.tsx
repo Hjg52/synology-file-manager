@@ -158,7 +158,7 @@ export function ConfirmDialog({ title, children, action, danger, onConfirm, onCl
  * Pick a destination folder for copy/move. Browses with the user's own DSM
  * session, so it only shows folders DSM lets them see.
  */
-export function FolderPicker({ title, action, start, exclude, onPick, onClose }: { title: string; action: string; start: string | null; exclude: string[]; onPick: (dest: string) => void; onClose: () => void }) {
+export function FolderPicker({ title, action, start, exclude, onPick, onClose, noun = "Destination" }: { title: string; action: string; start: string | null; exclude: string[]; onPick: (dest: string) => void; onClose: () => void; noun?: string }) {
   const [at, setAt] = useState<string | null>(start);
   const q = useQuery({
     queryKey: ["picker", at],
@@ -223,7 +223,7 @@ export function FolderPicker({ title, action, start, exclude, onPick, onClose }:
           </li>
         ))}
       </ul>
-      <p className="mt-2 text-xs text-ink-3">{at ? `Destination: ${at}` : "Choose a shared folder, then the folder inside it."}</p>
+      <p className="mt-2 text-xs text-ink-3">{at ? `${noun}: ${at}` : "Choose a shared folder, then the folder inside it."}</p>
     </Modal>
   );
 }
