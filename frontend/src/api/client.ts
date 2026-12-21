@@ -9,7 +9,7 @@ export type ErrorCode =
   | "INVALID_CREDENTIALS" | "OTP_REQUIRED" | "OTP_INVALID" | "OTP_ENFORCED"
   | "ACCOUNT_DISABLED" | "PASSWORD_EXPIRED" | "IP_BLOCKED" | "TOO_MANY_ATTEMPTS"
   | "UNAUTHENTICATED" | "SESSION_EXPIRED" | "FORBIDDEN" | "CSRF_FAILED" | "ACCESS_DENIED_EDGE" | "EDGE_UNAVAILABLE"
-  | "NOT_FOUND" | "INVALID_REQUEST" | "INVALID_PATH" | "CONFLICT" | "EXISTS" | "EXISTS_FOLDER" | "LOCKED" | "BUSY" | "INTERNAL" | "NETWORK";
+  | "NOT_FOUND" | "INVALID_REQUEST" | "INVALID_PATH" | "CONFLICT" | "CHANGED" | "EXISTS" | "EXISTS_FOLDER" | "LOCKED" | "BUSY" | "INTERNAL" | "NETWORK";
 
 export class ApiError extends Error {
   constructor(public code: ErrorCode, message: string, public status: number) {
@@ -208,6 +208,8 @@ export const endpoints = {
     const res = await fetch(`/api/files/stream?${new URLSearchParams({ r: ref })}`, {
       credentials: "same-origin",
       headers: { range: `bytes=0-${max - 1}` },
+      // Never an older copy: the file may just have been edited.
+      cache: "no-store",
       signal,
     });
     if (res.status === 401) throw new ApiError("UNAUTHENTICATED", "Please sign in.", 401);
@@ -215,6 +217,28 @@ export const endpoints = {
     const total = Number(res.headers.get("content-range")?.split("/")[1] ?? NaN);
     const buf = new Uint8Array(await res.arrayBuffer()).subarray(0, max);
     return { text: new TextDecoder("utf-8").decode(buf), truncated: res.status === 206 && total > max };
+  },
+  /** A whole small file, for the text editor. Refuses files longer than `max` without downloading them. */
+  readFile: async (ref: string, max: number, signal?: AbortSignal): Promise<Uint8Array<ArrayBuffer>> => {
+    let res: Response;
+    try {
+      res = await fetch(`/api/files/stream?${new URLSearchParams({ r: ref })}`, { credentials: "same-origin", cache: "no-store", signal });
+    } catch (e) {
+      if ((e as Error).name === "AbortError") throw e;
+      throw new ApiError("NETWORK", "Can't reach the server. Check your connection.", 0);
+    }
+    if (!res.ok) {
+      const err = (safeJson(await res.text()) as { error?: { code?: ErrorCode; message?: string } } | null)?.error;
+      throw new ApiError(err?.code ?? "INTERNAL", err?.message ?? "This file can't be opened.", res.status);
+    }
+    const tooBig = () => new ApiError("INVALID_REQUEST", "This file is too large to edit here (over 1 MB). Download it to edit it in another app.", 413);
+    if (Number(res.headers.get("content-length") ?? 0) > max) {
+      void res.body?.cancel();
+      throw tooBig();
+    }
+    const bytes = new Uint8Array(await res.arrayBuffer());
+    if (bytes.length > max) throw tooBig();
+    return bytes;
   },
   /** Folders or several items as one zip, built by DSM. */
   archiveUrl: (refs: string[]) => {
@@ -239,7 +263,7 @@ export const endpoints = {
   /** What already has each name in `dest`, in the order given. */
   uploadCheck: (body: { dest: string; names: string[] }, signal?: AbortSignal) =>
     api<{ existing: ("file" | "folder" | null)[] }>("/api/files/uploads/check", { method: "POST", body, signal }),
-  uploadCreate: (body: { dest: string; name: string; size: number; mtime?: number; overwrite: boolean }) =>
+  uploadCreate: (body: { dest: string; name: string; size: number; mtime?: number; overwrite: boolean; expectSha256?: string; resume?: boolean }) =>
     api<UploadStatus>("/api/files/uploads", { method: "POST", body }),
   uploadComplete: (id: string) => api<UploadStatus>(`/api/files/uploads/${encodeURIComponent(id)}/complete`, { method: "POST", body: {} }),
   uploadStatus: (id: string) => api<UploadStatus>(`/api/files/uploads/${encodeURIComponent(id)}`),
