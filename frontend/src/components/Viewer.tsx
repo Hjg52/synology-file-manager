@@ -1,9 +1,10 @@
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
-import { ChevronLeft, ChevronRight, Download, ListMusic, Loader2, Pause, Play, Repeat, WrapText, X } from "lucide-react";
+import { ChevronLeft, ChevronRight, Download, ListMusic, Loader2, Pause, Pencil, Play, Repeat, WrapText, X } from "lucide-react";
 import { endpoints, type FileItem } from "../api/client";
 import { mediaKind } from "../lib/media";
 import { pulse, rubberBand } from "../lib/motion";
 import { IconSwap } from "./motion";
+import { canEdit } from "../lib/textFile";
 
 const SLIDE_MS = 5000;
 const TEXT_MAX = 512 * 1024;
@@ -18,7 +19,7 @@ const PdfView = lazy(() => import("./PdfView"));
  * Media streams from the NAS through /api/files/stream (seekable), never
  * downloaded in full first.
  */
-export function Viewer({ items, startPath, onClose }: { items: FileItem[]; startPath: string; onClose: () => void }) {
+export function Viewer({ items, startPath, onClose, onEdit }: { items: FileItem[]; startPath: string; onClose: () => void; onEdit: (item: FileItem) => void }) {
   const [index, setIndex] = useState(() => Math.max(0, items.findIndex((i) => i.path === startPath)));
   const [loop, setLoop] = useState(() => localStorage.getItem("viewer.loop") === "1");
   const [slideshow, setSlideshow] = useState(false);
@@ -159,6 +160,11 @@ export function Viewer({ items, startPath, onClose }: { items: FileItem[]; start
           <button className={`${btn} ${slideshow ? on : ""}`} aria-pressed={slideshow} onClick={(e) => (pulse(e.currentTarget), setSlideshow((v) => !v))} title="Play everything in this folder, on repeat (S)">
             <IconSwap show={slideshow ? "pause" : "play"} icons={{ pause: <Pause size={16} />, play: <Play size={16} /> }} />
             <span className="hidden sm:inline">Slideshow</span>
+          </button>
+        )}
+        {canEdit(item) && (
+          <button className={btn} onClick={() => onEdit(item)} title="Edit this file">
+            <Pencil size={16} /> Edit
           </button>
         )}
         <a className={btn} href={endpoints.downloadUrl(item.ref)} title="Download">

@@ -20,6 +20,7 @@ import { TrashDialog } from "../components/TrashDialog";
 import { BatchRenameDialog } from "../components/BatchRenameDialog";
 import { FileIcon, fileKind } from "../components/FileIcon";
 import { GridThumb, ListThumb } from "../components/Thumb";
+import { TextEditor } from "../components/TextEditor";
 import { Viewer } from "../components/Viewer";
 import { mediaKind } from "../lib/media";
 import { Button, IconButton, Logo } from "../components/ui";
@@ -60,6 +61,8 @@ export function BrowserPage() {
   const [menu, setMenu] = useState<{ items: FileItem[]; x: number; y: number } | null>(null);
   const [newMenu, setNewMenu] = useState(false);
   const [viewing, setViewing] = useState<string | null>(null);
+  /** Text file open in the editor. Kept when the folder underneath changes (browser Back), so edits aren't lost. */
+  const [editing, setEditing] = useState<FileItem | null>(null);
   const [dialog, setDialog] = useState<Dialog | null>(null);
   const [search, setSearch] = useState<{ query: string; id: string; root: string } | null>(null);
   const [dragging, setDragging] = useState(false);
@@ -127,7 +130,10 @@ export function BrowserPage() {
   const lockedErr = (listing.error as ApiError | null)?.code === "LOCKED" && !listing.isFetching;
   // A history entry pointing inside a folder that is locked again: go to the top.
   useEffect(() => {
-    if (lockedErr) routerNavigate("/browse", { state: null, replace: true });
+    if (!lockedErr) return;
+    // Locked (perhaps from another device): nothing from inside stays on screen.
+    setEditing(null);
+    routerNavigate("/browse", { state: null, replace: true });
   }, [lockedErr, routerNavigate]);
 
   const total = search ? results.data?.total : path === null ? shares.data?.total : listing.data?.pages[0]?.total;
@@ -276,7 +282,7 @@ export function BrowserPage() {
   // Delete deletes, F2 renames, Ctrl/Cmd+A selects all.
   useEffect(() => {
     function onKey(e: KeyboardEvent) {
-      if (viewing || dialog) return;
+      if (viewing || editing || dialog) return;
       const target = e.target as HTMLElement;
       // A ticked checkbox keeps focus but takes no text, so shortcuts still apply.
       const typing = (target.tagName === "INPUT" && (target as HTMLInputElement).type !== "checkbox") || target.tagName === "TEXTAREA";
@@ -332,7 +338,7 @@ export function BrowserPage() {
     }
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [items, cursor, open, path, navigate, viewing, dialog, selection, atRoot, search]);
+  }, [items, cursor, open, path, navigate, viewing, editing, dialog, selection, atRoot, search]);
 
   useEffect(() => {
     if (!menu && !newMenu) return;
@@ -373,6 +379,7 @@ export function BrowserPage() {
     setUnlockedAny(false);
     forgetSealedPaths();
     setViewing(null);
+    setEditing(null);
     setDetails(null);
     if (inLock) routerNavigate("/browse", { state: null, replace: true });
     // Names from unlocked folders shouldn't linger in memory for a quick way back.
@@ -894,7 +901,19 @@ export function BrowserPage() {
       )}
       {dialog?.type === "encryption" && <EncryptionDialog item={dialog.item} onChanged={afterLockChange} onClose={() => setDialog(null)} />}
 
-      {viewing && viewable.length > 0 && <Viewer items={viewable} startPath={viewing} onClose={() => setViewing(null)} />}
+      {viewing && viewable.length > 0 && <Viewer items={viewable} startPath={viewing} onClose={() => setViewing(null)} onEdit={(i) => (setViewing(null), setEditing(i))} />}
+      {editing && (
+        <TextEditor
+          key={editing.path}
+          item={editing}
+          onSaved={() => void refreshList()}
+          onClose={() => {
+            // Back to the preview, if that file is still in the folder on screen.
+            if (viewable.some((i) => i.path === editing.path)) setViewing(editing.path);
+            setEditing(null);
+          }}
+        />
+      )}
       <ActivityPanel lifted={canWrite || selection.length > 0} />
     </div>
   );
