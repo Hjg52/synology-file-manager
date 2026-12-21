@@ -295,8 +295,8 @@ export class FileStation {
     return normalise(f);
   }
 
-  /** Size and times of several items. Items that are gone are left out. */
-  async getInfoMany(session: DsmSession, paths: string[]): Promise<FileItem[]> {
+  /** Size and times of those of these items that exist, as far as this user can see. Missing and hidden ones are left out. */
+  async getInfos(session: DsmSession, paths: string[]): Promise<FileItem[]> {
     const d = await this.dsm.call<{ files?: (DsmFile & { code?: number })[] }>(
       "SYNO.FileStation.List",
       "getinfo",

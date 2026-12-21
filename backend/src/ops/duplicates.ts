@@ -187,7 +187,7 @@ export class DuplicateScans {
     const now = new Map<string, FileItem>();
     const all = groups.flat().map((f) => f.path);
     for (let i = 0; i < all.length; i += 100) {
-      for (const f of await this.files.getInfoMany(s.dsm, all.slice(i, i + 100))) now.set(f.path.normalize("NFC"), f);
+      for (const f of await this.files.getInfos(s.dsm, all.slice(i, i + 100))) now.set(f.path.normalize("NFC"), f);
     }
     const same = (f: DupFile) => {
       const cur = now.get(f.path.normalize("NFC"));
