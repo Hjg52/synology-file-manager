@@ -5,7 +5,7 @@ import { useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-quer
 import {
   ArrowDown, ArrowUp, Check as CheckMark, ChevronDown, ChevronLeft, ChevronRight, Clock, Copy, Download, Eye, FileArchive, FolderInput, FolderLock, FolderOpen, FolderPlus, HardDrive, Info, KeyRound, LayoutGrid, List, Lock, LockOpen, LogOut, Menu, Monitor, Moon,
   MoreHorizontal, Pencil, Play, Plus, RefreshCw, Search, Star, Sun, Trash2, Upload, X,
-  ShieldCheck, EyeOff, PieChart,
+  ShieldCheck, EyeOff, PieChart, CopyCheck,
 } from "lucide-react";
 import { ApiError, endpoints, isLocked, type FileItem, type SortBy, type SortDir } from "../api/client";
 import { useAuth } from "../lib/auth";
@@ -14,6 +14,7 @@ import { forgetSealedPaths, formatBytes, formatDate, formatDateFull, pathCrumbs,
 import { LockDialog, LockSettingsDialog, UnlockDialog } from "../components/LockDialogs";
 import { EncryptionDialog } from "../components/EncryptionDialog";
 import { StorageDialog } from "../components/StorageDialog";
+import { DuplicatesDialog, type DuplicateRun } from "../components/DuplicatesDialog";
 import { PasskeysDialog } from "../components/PasskeysDialog";
 import { DevicesDialog } from "../components/DevicesDialog";
 import { TrashDialog } from "../components/TrashDialog";
@@ -64,6 +65,8 @@ export function BrowserPage() {
   /** Text file open in the editor. Kept when the folder underneath changes (browser Back), so edits aren't lost. */
   const [editing, setEditing] = useState<FileItem | null>(null);
   const [dialog, setDialog] = useState<Dialog | null>(null);
+  /** Outlives the dialog, so looking at a file in its folder doesn't lose the results. */
+  const duplicateRun = useRef<DuplicateRun | null>(null);
   const [search, setSearch] = useState<{ query: string; id: string; root: string } | null>(null);
   const [dragging, setDragging] = useState(false);
   /** Something was unlocked since the page loaded: offer "Lock all". */
@@ -462,6 +465,9 @@ export function BrowserPage() {
           </Link>
           <button className={`${navCls(false)} w-full`} onClick={() => (setNavOpen(false), setDialog({ type: "storage" }))}>
             <PieChart size={16} strokeWidth={1.75} aria-hidden /> Storage
+          </button>
+          <button className={`${navCls(false)} w-full`} onClick={() => (setNavOpen(false), setDialog({ type: "duplicates" }))}>
+            <CopyCheck size={16} strokeWidth={1.75} aria-hidden /> Find duplicates
           </button>
           <button className={`${navCls(false)} w-full`} onClick={() => (setNavOpen(false), setDialog({ type: "trash" }))}>
             <Trash2 size={16} strokeWidth={1.75} aria-hidden /> Recently deleted
@@ -899,6 +905,18 @@ export function BrowserPage() {
           }}
         />
       )}
+      {dialog?.type === "duplicates" && (
+        <DuplicatesDialog
+          start={path}
+          run={duplicateRun}
+          onClose={() => setDialog(null)}
+          onShowFolder={(p) => {
+            setDialog(null);
+            // Sealed, as above.
+            navigate(p, true);
+          }}
+        />
+      )}
       {dialog?.type === "encryption" && <EncryptionDialog item={dialog.item} onChanged={afterLockChange} onClose={() => setDialog(null)} />}
 
       {viewing && viewable.length > 0 && <Viewer items={viewable} startPath={viewing} onClose={() => setViewing(null)} onEdit={(i) => (setViewing(null), setEditing(i))} />}
@@ -931,6 +949,7 @@ type Dialog =
   | { type: "lockSettings"; item: FileItem }
   | { type: "encryption"; item: FileItem }
   | { type: "storage" }
+  | { type: "duplicates" }
   | { type: "trash" };
 
 const MENU_BTN = "press flex w-full items-center gap-2.5 rounded-md px-2.5 py-1.5 text-left text-[13px] text-ink pointer-coarse:min-h-11 hover:bg-surface-2 disabled:opacity-40";

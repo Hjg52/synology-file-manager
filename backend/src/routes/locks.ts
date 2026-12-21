@@ -145,6 +145,8 @@ export const lockRoutes =
     /** Called on every page load: a reload locks everything again. */
     app.post("/lock-all", async (req) => {
       s.locks.lockAll(req.appSession!.id);
+      // The page was reloaded or everything locked: drop duplicate results, they name files.
+      s.duplicates?.dropOwner(req.appSession!.id);
       return { locked: true };
     });
 

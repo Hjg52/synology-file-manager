@@ -196,6 +196,13 @@ export const endpoints = {
   measureCancel: (id: string) => api<{ ok: true }>(`/api/files/storage/measure/${encodeURIComponent(id)}/cancel`, { method: "POST", body: {} }),
   bigStart: (path: string, minMb: number) => api<{ id: string | null }>("/api/files/storage/big", { method: "POST", body: { path, minMb } }),
   bigStatus: (id: string) => api<{ finished: boolean; items: FileItem[] }>(`/api/files/storage/big/${encodeURIComponent(id)}`),
+  // Duplicate finder. Read-only; deleting goes through `remove` after `duplicatesCheck`.
+  duplicatesStart: (path: string) => api<{ id: string }>("/api/files/duplicates", { method: "POST", body: { path } }),
+  duplicatesStatus: (id: string) => api<DuplicateStatus>(`/api/files/duplicates/${encodeURIComponent(id)}`),
+  duplicatesGroups: (id: string, offset: number) => api<{ groups: DuplicateGroup[]; next: number }>(`/api/files/duplicates/${encodeURIComponent(id)}/groups?offset=${offset}&limit=30`),
+  /** Refuses unless every file is unchanged and a copy of each stays behind. */
+  duplicatesCheck: (id: string, paths: string[]) => api<{ ok: true }>(`/api/files/duplicates/${encodeURIComponent(id)}/check`, { method: "POST", body: { paths } }),
+  duplicatesStop: (id: string) => api<{ ok: true }>(`/api/files/duplicates/${encodeURIComponent(id)}/stop`, { method: "POST", body: {} }),
   downloadUrl: (ref: string) => `/api/files/download?${new URLSearchParams({ r: ref })}`,
   streamUrl: (ref: string) => `/api/files/stream?${new URLSearchParams({ r: ref })}`,
   /** First `max` bytes of a text file, decoded as UTF-8, for the text preview. */
@@ -298,6 +305,24 @@ export interface RenameResult {
   message?: string;
 }
 export type RestoreResult = { path: string; status: "restored" | "renamed"; to: string } | { path: string; status: "failed"; message: string };
+
+export interface DuplicateStatus {
+  state: "listing" | "comparing" | "done" | "error";
+  files: number;
+  comparedBytes: number;
+  compareBytes: number;
+  found: number;
+  groups: number;
+  copies: number;
+  wasted: number;
+  skipped: number;
+  partial: boolean;
+  error?: { code: ErrorCode; message: string };
+}
+export interface DuplicateGroup {
+  id: number;
+  files: FileItem[];
+}
 
 export interface VaultJob {
   kind: "encrypt" | "finish" | "decrypt";
