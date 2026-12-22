@@ -1,6 +1,6 @@
 # Project status
 
-_Last updated: 2026-12-21 (v0.13.0)_
+_Last updated: 2026-12-22 (v0.14.0)_
 
 ## Where we are
 Live on the DS223 behind Cloudflare Tunnel + Access since 2026-12-14 (sign-in, browsing, downloads, media). v0.2.0 adds the file-manager features below; they pass automated tests against the fake DSM and a browser walkthrough, but **have not yet been exercised on the real NAS**.
@@ -14,6 +14,7 @@ Live on the DS223 behind Cloudflare Tunnel + Access since 2026-12-14 (sign-in, b
 - v0.3.0: password-locked folders with an optional disguise name, unlocked until the page is reloaded (TD-019); one click opens folders and media, Shift/Ctrl/right click selects (TD-020); home screen icon and web app manifest (TD-021).
 - v0.4.0: encrypted folders (TD-022): a locked folder can be converted in two verified steps so its files are stored AES-256-GCM encrypted on the NAS; browse, view, stream, upload, rename, delete and search inside it; decrypt back; standalone recovery script `scripts/decrypt-vault.mjs`. Upload staging is now encrypted at rest.
 - v0.5.0: panic button (TD-023), PDF/text previews and audio playlists (TD-024), storage dashboard (TD-025).
+- v0.14.0 (TD-044): speed pass and button check. With 2,000 rows loaded on a phone-sized screen (CPU slowed 4x), ticking a file went from 1.2 s to under 0.1 s, opening its menu from 0.9 s to under 0.1 s, and scrolling draws about twice as many frames. Slideshows have the next picture or video ready before they swap, without animation. Fixes: on phones the activity panel covered the row menu and New menu after an upload, so they couldn't be tapped; New menu hidden behind the selection toolbar, row menu closing by itself on phones and leaving its row ticked, squashed icons in the folder picker, cramped tablet header, small touch targets. Every file action was pressed in Chromium at 375, 390, 820 and 1280 px against the fake DSM; **not yet on a real iPhone or the NAS**. On the iPhone, check that videos later in a slideshow start at once and with sound (iOS may put off loading a hidden video).
 - v0.13.0 (TD-042): the viewer also opens Markdown, CSV/TSV, Word, Excel, PowerPoint (simplified, read-only), EPUB and zip listings; new audio player; HEIC works in encrypted folders. Everything is parsed in the browser. Unit-tested with hostile and damaged files and walked through in Chromium (desktop and phone size) with generated sample files; not yet on a real iPhone or the NAS, nor with a wide range of real-world Office files.
 - v0.12.0 (TD-043): pinch zoom for photos and videos inside the viewer (the page still never zooms), and slideshows of picked photos and videos with autoplay and an optional loop. Checked in Chromium with touch input at 320, 375 and 1280 px, in plain and encrypted folders, against the fake DSM; **not yet on a real iPhone or the NAS**. On the iPhone, check pinching a playing video, and that videos later in a slideshow have sound.
 - v0.10.0 (TD-041): one-click restore that recreates missing folders and never overwrites, "Restore all", an optional auto-empty timer for Recently deleted (off by default, runs while signed in), and batch rename with a live preview that skips taken names. Tested against the fake DSM; not yet on the real NAS. Check there that "deleted" dates in Recently deleted are right before switching the timer on.
@@ -38,7 +39,6 @@ Live on the DS223 behind Cloudflare Tunnel + Access since 2026-12-14 (sign-in, b
 - Live check of v0.2.0 write operations on the DS223 (DSM's Upload API and background-task shapes are from the official guide; the upload sends `_sid` in the multipart body and falls back to the query string if DSM rejects that).
 - Encrypted folders: copy/move in or out and zip downloads are refused for now. Not yet tried on the real NAS (try a small test folder first).
 - Folder upload (drag a whole folder), trusted-device 2FA.
-- Photos can't be pinch-zoomed in the viewer (page zoom is off by design, TD-027).
 
 ## Next step
 v0.4.0 is merged and published. Encrypt a small test folder on the real NAS, open its files, run `scripts/decrypt-vault.mjs` against it once, and decrypt it back. Merge the v0.5.0 PR, publish, update, then try the panic button, a PDF, a text file, a folder of songs and the Storage page on the real NAS (DirSize and the Search size filter are from the official API guide, not yet seen on the DS223). Earlier step, if not done yet: merge the v0.2.1 privacy PR, publish the NAS build, update the NAS, work through `docs/HARDENING.md` (sets `.env` keys before the update), clear the site's old browser history once. Then:

@@ -32,10 +32,10 @@ describe("slideshow of picked items", () => {
     expect(video().getAttribute("src")).toContain("ref-clip.mp4");
     await wait(60_000);
     expect(showing()).toBe("Viewing clip.mp4");
+    loaded(); // the picture waiting behind the video
     fireEvent.ended(video());
     expect(showing()).toBe("Viewing b.jpg");
     expect(video().hasAttribute("src")).toBe(false); // no longer streaming
-    loaded();
     await wait(20_000);
     expect(showing()).toBe("Viewing b.jpg");
     expect(screen.getByRole("button", { name: "Slideshow" }).getAttribute("aria-pressed")).toBe("false");
@@ -53,14 +53,58 @@ describe("slideshow of picked items", () => {
     expect(localStorage.getItem("viewer.loop")).toBeNull();
   });
 
-  it("uses one player for every video and asks for sound during the opening tap", () => {
-    start([clip, file("two.mp4")], false);
-    const player = video();
-    expect(play.mock.instances[0]).toBe(player);
-    fireEvent.ended(player);
+  it("gets the next picture ready and then shows that same one, without an animation", async () => {
+    start([a, b, file("c.jpg")], false);
+    loaded();
+    const waiting = document.querySelectorAll("img")[1]!;
+    expect(waiting.src).toContain("ref-b.jpg");
+    await wait(5000);
+    expect(showing()).toBe("Viewing a.jpg"); // b hasn't arrived yet: no blank screen
+    fireEvent.load(waiting);
+    await wait(0);
+    expect(showing()).toBe("Viewing b.jpg");
+    expect(document.querySelector("img")).toBe(waiting);
+    expect(waiting.className).not.toMatch(/reveal|opacity-0/);
+  });
+
+  it("never animates a picture of a slideshow, not even when the show ends on it", async () => {
+    start([a, b], false);
+    const reveals = () => document.querySelectorAll("img[class*=reveal]").length;
+    document.querySelectorAll("img").forEach((i) => fireEvent.load(i));
+    await wait(5000);
+    expect([showing(), reveals()]).toEqual(["Viewing b.jpg", 0]);
+    await wait(5000);
+    expect(screen.getByRole("button", { name: "Slideshow" }).getAttribute("aria-pressed")).toBe("false");
+    expect(reveals()).toBe(0);
+  });
+
+  it("gives up waiting for a next picture that never arrives", async () => {
+    start([a, b], false);
+    loaded();
+    await wait(5000);
+    expect(showing()).toBe("Viewing a.jpg");
+    await wait(10_000);
+    expect(showing()).toBe("Viewing b.jpg");
+  });
+
+  it("loads the next video in a second player near the end of the first, then starts it there", async () => {
+    start([clip, file("two.mp4"), file("three.mp4")], false);
+    const [one, two] = document.querySelectorAll("video") as unknown as HTMLVideoElement[];
+    // Both were asked to play during the opening tap, which is what allows sound later.
+    expect(play.mock.instances.slice(0, 2)).toEqual([one, two]);
+    fireEvent.loadedData(one!);
+    expect(two!.hasAttribute("src")).toBe(false);
+    Object.defineProperty(one, "duration", { value: 60, configurable: true });
+    one!.currentTime = 45;
+    fireEvent.timeUpdate(one!);
+    expect(two!.src).toContain("ref-two.mp4");
+    expect(two!.hidden).toBe(true);
+    const plays = play.mock.instances.length;
+    fireEvent.ended(one!);
     expect(showing()).toBe("Viewing two.mp4");
-    expect(video()).toBe(player);
-    expect(player.getAttribute("src")).toContain("ref-two.mp4");
+    expect([one!.hidden, two!.hidden]).toEqual([true, false]);
+    expect(play.mock.instances.slice(plays)).toEqual([two]);
+    expect(one!.hasAttribute("src")).toBe(false);
   });
 
   it("plays silently, with a way to turn sound on, when the browser refuses sound", async () => {
@@ -78,6 +122,7 @@ describe("slideshow of picked items", () => {
     start([clip, a], false);
     fireEvent.error(video());
     expect(screen.getByRole("alert")).toBeTruthy();
+    loaded();
     await wait(5000);
     expect(showing()).toBe("Viewing a.jpg");
   });

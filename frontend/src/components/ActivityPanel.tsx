@@ -7,17 +7,24 @@ import { IconButton } from "./ui";
 
 const ICON = { upload: Upload, copy: Copy, move: FolderInput, delete: Trash2, folder: FolderInput };
 
-/** Bottom-right panel for uploads and copy/move/delete tasks. `lifted`: phones have a button or toolbar below it. */
+/** Bottom-right panel for uploads and copy/move/delete tasks. Under menus and dialogs (z-50): above them it took the taps meant for a phone's menu sheet. `lifted`: phones have a button or toolbar below it. */
 export function ActivityPanel({ lifted = false }: { lifted?: boolean }) {
   const { items, dismiss, clearFinished } = useActivity();
   const [collapsed, setCollapsed] = useState(false);
-  if (!items.length) return null;
+  // Lists leave room at their end (`.list-end`), so the panel never sits on the last rows' buttons for good.
+  const open = items.length > 0;
+  useEffect(() => {
+    if (!open) return;
+    document.documentElement.dataset.activity = collapsed ? "collapsed" : "open";
+    return () => void delete document.documentElement.dataset.activity;
+  }, [open, collapsed]);
+  if (!open) return null;
   const active = items.filter((a) => !isFinished(a)).length;
   const failed = items.filter((a) => a.state === "error" || a.state === "conflict").length;
   const heading = active ? `${active} in progress` : failed ? `${failed} need${failed === 1 ? "s" : ""} attention` : items.every((a) => a.state === "cancelled") ? "Cancelled" : "All done";
   return (
     <section
-      className={`reveal-up fixed bottom-[calc(0.75rem+env(safe-area-inset-bottom))] right-3 z-50 w-[min(24rem,calc(100vw-1.5rem))] overflow-hidden rounded-xl border border-line bg-surface shadow-pop ${lifted ? "max-sm:bottom-[calc(6.25rem+env(safe-area-inset-bottom))]" : ""}`}
+      className={`reveal-up fixed bottom-[calc(0.75rem+env(safe-area-inset-bottom))] right-3 z-45 w-[min(24rem,calc(100vw-1.5rem))] overflow-hidden rounded-xl border border-line bg-surface shadow-pop ${lifted ? "max-sm:bottom-[calc(6.25rem+env(safe-area-inset-bottom))]" : ""}`}
       aria-label="Activity"
     >
       <header className="flex h-11 items-center gap-2 border-b border-line pl-4 pr-2">

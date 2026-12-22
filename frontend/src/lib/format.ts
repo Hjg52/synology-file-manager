@@ -12,14 +12,19 @@ export function formatBytes(n: number | undefined): string {
   return `${v >= 100 ? v.toFixed(0) : v.toFixed(1)} ${UNITS[i]}`;
 }
 
+// Made once: building a formatter costs far more than using it, and a long list formats hundreds of dates.
+const TIME = new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit" });
+const DAY = new Intl.DateTimeFormat(undefined, { day: "numeric", month: "short" });
+const DAY_YEAR = new Intl.DateTimeFormat(undefined, { day: "numeric", month: "short", year: "numeric" });
+
 /** DSM times are Unix seconds. */
 export function formatDate(sec: number | undefined, now = Date.now()): string {
   if (!sec) return "";
   const d = new Date(sec * 1000);
-  const sameYear = d.getFullYear() === new Date(now).getFullYear();
-  const isToday = new Date(now).toDateString() === d.toDateString();
-  if (isToday) return d.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" });
-  return d.toLocaleDateString(undefined, { day: "numeric", month: "short", ...(sameYear ? {} : { year: "numeric" }) });
+  const today = new Date(now);
+  if (d.getFullYear() !== today.getFullYear()) return DAY_YEAR.format(d);
+  const isToday = d.getMonth() === today.getMonth() && d.getDate() === today.getDate();
+  return (isToday ? TIME : DAY).format(d);
 }
 
 export function formatDateFull(sec: number | undefined): string {

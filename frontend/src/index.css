@@ -267,6 +267,25 @@ body {
   .dialog-in, .menu-in, .selection-bar { animation: sheet-up var(--dur-move) var(--ease-out-soft); }
 }
 
+/* The end of a list can always be scrolled clear of what floats over it: the New
+   button on phones, and the activity panel anywhere. */
+.list-end { padding-bottom: 1.5rem; }
+[data-activity="open"] .list-end { padding-bottom: 20rem; }
+[data-activity="collapsed"] .list-end { padding-bottom: 5rem; }
+@media (width < 40rem) {
+  .list-end { padding-bottom: 6rem; }
+  [data-activity="open"] .list-end { padding-bottom: 25rem; }
+  [data-activity="collapsed"] .list-end { padding-bottom: 10.5rem; }
+}
+
+/* Tiles outside the screen are not laid out or painted, so a folder of
+   thousands of photos scrolls like a small one. The size is a stand-in until a
+   tile has been seen once. */
+.tile {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 170px;
+}
+
 /* Reduced motion: everything still changes state, it just doesn't travel.
    Spinners stay (they carry meaning), and the spotlight holds a plain
    highlight instead of fading, so the information isn't lost. */

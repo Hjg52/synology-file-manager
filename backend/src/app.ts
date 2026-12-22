@@ -262,7 +262,13 @@ export async function buildApp(deps: AppDeps): Promise<{ app: FastifyInstance; s
   const staticDir = config.STATIC_DIR ? resolve(config.STATIC_DIR) : null;
   if (staticDir && existsSync(join(staticDir, "index.html"))) {
     // preCompressed: serve the .br/.gz copies made at build time when the browser accepts them.
-    await app.register(fastifyStatic, { root: staticDir, wildcard: false, index: false, maxAge: "1h", preCompressed: true });
+    await app.register(fastifyStatic, {
+      root: staticDir, wildcard: false, index: false, maxAge: "1h", preCompressed: true,
+      // Build output has a content hash in its name, so it can never go stale:
+      // no need to ask again on every start of the app. Only app code, and only
+      // in the browser's own cache (private: not at Cloudflare).
+      setHeaders: (reply, file) => void (/[\\/]assets[\\/]/.test(file) && reply.header("cache-control", "private, max-age=31536000, immutable")),
+    });
     app.setNotFoundHandler((req, reply) => {
       if ((req.method === "GET" || req.method === "HEAD") && !req.url.startsWith("/api/")) {
         // cacheControl: false keeps our no-cache (the plugin would otherwise mark the page cacheable for an hour).
