@@ -9,9 +9,9 @@ const status = (state: UploadStatus["state"]): UploadStatus => ({ id: "u1", name
 // Empty files: the whole flow runs without sending chunks.
 const file = (name: string) => new File([], name);
 
-const setup = () => {
+const setup = (client = new QueryClient()) => {
   const wrapper = ({ children }: { children: ReactNode }) => (
-    <QueryClientProvider client={new QueryClient()}>
+    <QueryClientProvider client={client}>
       <ActivityProvider>{children}</ActivityProvider>
     </QueryClientProvider>
   );
@@ -124,3 +124,13 @@ it("still uploads when the early check fails: the server checks again and never 
   act(() => r.current.upload("/home", [file("a.txt")]));
   await waitFor(() => expect(endpoints.uploadCreate).toHaveBeenCalledWith(expect.objectContaining({ name: "a.txt", overwrite: false })));
 });
+
+it("refreshes the list once for uploads that finish together, then once more for the rest", async () => {
+  taken();
+  const client = new QueryClient();
+  const refresh = vi.spyOn(client, "invalidateQueries");
+  const r = setup(client);
+  act(() => r.current.upload("/home", Array.from({ length: 8 }, (_, i) => file(`${i}.txt`))));
+  await waitFor(() => expect(r.current.items.every((a) => a.state === "done")).toBe(true), { timeout: 4000 });
+  await waitFor(() => expect(refresh).toHaveBeenCalledTimes(2), { timeout: 4000 });
+}, 10_000);

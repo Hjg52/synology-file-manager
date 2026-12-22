@@ -10,7 +10,7 @@ const MAX = 80 * 1024 * 1024;
  * folders, elsewhere when DSM lacks the HEIC add-on. Safari can show the file
  * itself; other browsers get it decoded in a worker, on this device.
  */
-export default function HeicView({ item, onReady, onError, imgRef }: DocProps & { imgRef?: Ref<HTMLImageElement> }) {
+export default function HeicView({ item, onReady, onError, imgRef, className = "" }: DocProps & { imgRef?: Ref<HTMLImageElement>; className?: string }) {
   const [url, setUrl] = useState<string | null>(null);
   useEffect(() => {
     const ctl = new AbortController();
@@ -52,5 +52,5 @@ export default function HeicView({ item, onReady, onError, imgRef }: DocProps & 
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [item.ref]);
-  return url ? <img ref={imgRef} src={url} alt={item.name} draggable={false} className="max-h-full max-w-full select-none object-contain" /> : null;
+  return url ? <img ref={imgRef} src={url} alt={item.name} draggable={false} className={`max-h-full max-w-full select-none object-contain ${className}`} /> : null;
 }

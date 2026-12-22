@@ -2,7 +2,7 @@ import { useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { ChevronLeft, RotateCcw, Trash2 } from "lucide-react";
 import { endpoints, isLocked, type ApiError, type FileItem, type RestoreResult } from "../api/client";
-import { useActivity } from "../lib/activity";
+import { useActivityActions } from "../lib/activity";
 import { formatBytes, formatDate } from "../lib/format";
 import { FileIcon } from "./FileIcon";
 import { Modal } from "./Dialogs";
@@ -23,7 +23,7 @@ const parentOf = (p: string) => p.slice(0, p.lastIndexOf("/")) || "/";
  */
 export function TrashDialog({ onClose }: { onClose: () => void }) {
   const qc = useQueryClient();
-  const activity = useActivity();
+  const activity = useActivityActions();
   const [at, setAt] = useState<string | null>(null); // a folder inside a #recycle, or null = overview
   const [msg, setMsg] = useState<{ ok: boolean; text: string }>();
   /** Items with a restore or delete still running on the NAS. */
@@ -92,7 +92,7 @@ export function TrashDialog({ onClose }: { onClose: () => void }) {
     <li key={item.path} className={`flex items-center gap-2.5 px-3 py-2 transition-opacity ${busy.has(item.path) ? "pointer-events-none opacity-45" : ""}`} aria-busy={busy.has(item.path)} inert={busy.has(item.path)}>
       <FileIcon name={item.name} isDir={item.isDir} size="sm" />
       <button
-        className={`min-w-0 flex-1 text-left ${item.isDir ? "hover:underline" : "cursor-default"}`}
+        className={`min-w-0 flex-1 text-left pointer-coarse:min-h-10 ${item.isDir ? "hover:underline" : "cursor-default"}`}
         onClick={() => item.isDir && setAt(item.path)}
         disabled={!item.isDir}
         title={originalOf(item.path)}
@@ -104,10 +104,10 @@ export function TrashDialog({ onClose }: { onClose: () => void }) {
           {at === null && item.changedAt ? ` · deleted ${formatDate(item.changedAt)}` : ""}
         </p>
       </button>
-      <Button size="sm" variant="ghost" aria-label={`Restore ${item.name}`} title="Restore" disabled={restoring} onClick={() => void restore([item])}>
+      <Button size="sm" variant="ghost" className="shrink-0 pointer-coarse:min-w-10" aria-label={`Restore ${item.name}`} title="Restore" disabled={restoring} onClick={() => void restore([item])}>
         <RotateCcw size={14} />
       </Button>
-      <Button size="sm" variant="ghost" aria-label={`Delete ${item.name} for good`} title="Delete for good" onClick={() => void purge([item], item.name)}>
+      <Button size="sm" variant="ghost" className="shrink-0 pointer-coarse:min-w-10" aria-label={`Delete ${item.name} for good`} title="Delete for good" onClick={() => void purge([item], item.name)}>
         <Trash2 size={14} />
       </Button>
     </li>

@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type MutableRefObject } from "react";
 import { Folder, FolderOpen } from "lucide-react";
 import { ApiError, endpoints, type DuplicateGroup, type DuplicateStatus } from "../api/client";
-import { useActivity } from "../lib/activity";
+import { useActivityActions } from "../lib/activity";
 import { batches, extraCopies, toggle, without } from "../lib/duplicates";
 import { formatBytes, formatDate } from "../lib/format";
 import { ConfirmDialog, FolderPicker, Modal } from "./Dialogs";
@@ -27,7 +27,7 @@ export interface DuplicateRun {
  * through the normal delete, and one copy of each always stays.
  */
 export function DuplicatesDialog({ start, run, onClose, onShowFolder }: { start: string | null; run: MutableRefObject<DuplicateRun | null>; onClose: () => void; onShowFolder: (path: string) => void }) {
-  const activity = useActivity();
+  const activity = useActivityActions();
   const [folder, setFolder] = useState<string | null>(run.current?.folder ?? start);
   const [scanId, setScanId] = useState<string | null>(run.current?.id ?? null);
   const [status, setStatus] = useState<DuplicateStatus | null>(null);

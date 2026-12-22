@@ -1,4 +1,4 @@
-import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
+import { memo, useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { createPortal, flushSync } from "react-dom";
 import { Link, useLocation, useNavigate } from "react-router-dom";
 import { useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -25,10 +25,11 @@ import { TextEditor } from "../components/TextEditor";
 import { Viewer } from "../components/Viewer";
 import { SlideshowDialog } from "../components/SlideshowDialog";
 import { canSlideshow, mediaKind } from "../lib/media";
+import { CHUNK_ROWS, RowChunk, revealItem } from "../components/RowChunk";
 import { Button, IconButton, Logo } from "../components/ui";
 import { ConfirmDialog, FolderPicker, NameDialog } from "../components/Dialogs";
 import { ActivityPanel } from "../components/ActivityPanel";
-import { useActivity } from "../lib/activity";
+import { useActivity, useActivityActions } from "../lib/activity";
 import { useFavourites } from "../lib/favourites";
 import { pulse, spotlight } from "../lib/motion";
 import { Collapse, IconSwap } from "../components/motion";
@@ -49,7 +50,8 @@ export function BrowserPage() {
   // only resolves until the page reloads (which locks everything again).
   const navigate = useCallback((p: string | null, secret = false) => routerNavigate("/browse", { state: stateFor(p, secret), replace: false }), [routerNavigate]);
   const qc = useQueryClient();
-  const activity = useActivity();
+  // Only the actions: progress ticks several times a second during uploads and must not re-render the list.
+  const activity = useActivityActions();
   const [navOpen, setNavOpen] = useState(false);
   const [view, setView] = useState<View>(() => (localStorage.getItem("view") as View) || "list");
   const [sort, setSort] = useState<{ by: SortBy; dir: SortDir }>({ by: "name", dir: "asc" });
@@ -127,10 +129,12 @@ export function BrowserPage() {
     return listing.data?.pages.flatMap((p) => p.items) ?? [];
   }, [path, shares.data, listing.data, search, results.data]);
 
+  // Deferred: typing stays immediate while a long list catches up.
+  const listFilter = useDeferredValue(filter);
   const items = useMemo(() => {
-    const f = search ? "" : filter.trim().toLowerCase();
+    const f = search ? "" : listFilter.trim().toLowerCase();
     return f ? allItems.filter((i) => i.name.toLowerCase().includes(f)) : allItems;
-  }, [allItems, filter, search]);
+  }, [allItems, listFilter, search]);
 
   const inLock = path !== null && !search && Boolean(listing.data?.pages[0]?.inLock);
   // Not while fetching: the error may be left over from before the folder was unlocked again.
@@ -198,7 +202,7 @@ export function BrowserPage() {
     pointOut.current = null;
     if (Date.now() > want.until) return;
     const el = document.getElementById(rowId(want.path));
-    el?.scrollIntoView({ block: "nearest" });
+    revealItem(el);
     spotlight(el);
   }, [items]);
   const pointOutNext = (p: string) => (pointOut.current = { path: p, until: Date.now() + 10_000 });
@@ -312,6 +316,7 @@ export function BrowserPage() {
       if (e.key === "Enter" && target.closest("button, a")) return;
       if (e.key === "/") {
         e.preventDefault();
+        flushSync(() => setMobileSearch(true)); // folded away on narrow screens
         filterRef.current?.focus();
         return;
       }
@@ -330,7 +335,7 @@ export function BrowserPage() {
         else if (e.shiftKey) setPicked((p) => new Set([...p, next.path]));
         else setPicked(new Set([next.path]));
         setCursor(next.path);
-        document.getElementById(rowId(next.path))?.scrollIntoView({ block: "nearest" });
+        revealItem(document.getElementById(rowId(next.path)));
       } else if (e.key === "Enter" && idx >= 0) {
         open(items[idx]!);
       } else if (e.key === "Backspace" && path && !search) {
@@ -356,6 +361,9 @@ export function BrowserPage() {
     const close = (e: Event) => {
       // Scrolling inside a tall menu isn't a reason to close it.
       if (e.type === "scroll" && e.target instanceof Element && e.target.closest("[role=menu]")) return;
+      // On phones the menu is a sheet that doesn't hang on a row. A list still
+      // coasting after a flick used to close it the moment it opened.
+      if (e.type === "scroll" && window.matchMedia("(width < 40rem)").matches) return;
       setMenu(null);
       setNewMenu(false);
     };
@@ -367,14 +375,14 @@ export function BrowserPage() {
     };
   }, [menu, newMenu]);
 
-  const showMenu = (item: FileItem, x: number, y: number) => {
+  const showMenu = (item: FileItem, x: number, y: number, viaButton = false) => {
     if (isLocked(item)) return setMenu({ items: [item], x, y });
     // Right-clicking inside a multi-selection acts on the whole selection.
-    if (picked.has(item.path) && picked.size > 1) setMenu({ items: selection, x, y });
-    else {
-      select(item.path);
-      setMenu({ items: [item], x, y });
-    }
+    if (picked.has(item.path) && picked.size > 1) return setMenu({ items: selection, x, y });
+    // The three dots only open the menu. Selecting as well left the item ticked
+    // after the menu closed, with the selection toolbar in place of New.
+    if (!viaButton) select(item.path);
+    setMenu({ items: [item], x, y });
   };
 
   const currentShare = (search?.root ?? path)?.split("/")[1];
@@ -404,9 +412,10 @@ export function BrowserPage() {
     afterLockChange();
   };
   const canWrite = path !== null && !search;
-  const handlers: ItemHandlers = {
-    items,
-    isSelected: (p) => picked.has(p),
+  // Rows are memoised, so what they are given must not change on every render:
+  // `rowActions` is created once and always calls the newest version of these.
+  const latest = useRef<RowActions>(null!);
+  latest.current = {
     // One click opens folders and pictures/videos. Shift, Ctrl or Cmd click
     // (or right click, or the checkbox) selects. Other files select on one
     // click and download on a double click, so nothing downloads by accident.
@@ -424,10 +433,16 @@ export function BrowserPage() {
     },
     onToggle: (p) => select(p, { toggle: true }),
     onMenu: showMenu,
-    showPath: Boolean(search),
-    working,
-    favourites: favPaths,
+    onExpand: toggleDetails,
   };
+  const [rowActions] = useState<RowActions>(() => ({
+    onClick: (i, e) => latest.current.onClick(i, e),
+    onDoubleClick: (i) => latest.current.onDoubleClick(i),
+    onToggle: (p) => latest.current.onToggle(p),
+    onMenu: (i, x, y, viaButton) => latest.current.onMenu(i, x, y, viaButton),
+    onExpand: (i) => latest.current.onExpand(i),
+  }));
+  const listProps: ListProps = { items, picked, actions: rowActions, showPath: Boolean(search), working, favourites: favPaths };
   const refreshAll = () => (search ? results.refetch() : path === null ? shares.refetch() : listing.refetch());
   const selectable = items.filter((i) => !isLocked(i));
   const allSelected = selection.length > 0 && selection.length === selectable.length;
@@ -461,7 +476,7 @@ export function BrowserPage() {
         aria-label="Navigation"
       >
         <div className="flex h-14 items-center justify-between px-4">
-          <Link replace={false} to="/browse" aria-label="All folders">
+          <Link replace={false} to="/browse" aria-label="All folders" className="inline-flex items-center pointer-coarse:min-h-11">
             <Logo />
           </Link>
           <IconButton label="Close menu" className="md:hidden" onClick={() => setNavOpen(false)}>
@@ -538,7 +553,7 @@ export function BrowserPage() {
 
       {/* Main */}
       <div className="flex min-w-0 flex-1 flex-col">
-        <header className="relative z-20 flex h-14 shrink-0 items-center gap-1 sm:gap-2 border-b border-line bg-surface/80 px-3 backdrop-blur max-sm:gap-0 max-sm:px-1.5 md:px-5">
+        <header className="relative z-20 flex h-14 shrink-0 items-center gap-1 sm:gap-2 border-b border-line bg-surface px-3 max-sm:gap-0 max-sm:px-1.5 md:px-5">
           <IconButton label="Open menu" className="shrink-0 md:hidden" onClick={() => setNavOpen(true)}>
             <Menu size={18} />
           </IconButton>
@@ -552,8 +567,8 @@ export function BrowserPage() {
               <span className="truncate">
                 Results for <span className="font-medium">“{search.query}”</span> in {search.root}
               </span>
-              <Button size="sm" variant="ghost" onClick={endSearch}>
-                <X size={14} /> Close search
+              <Button size="sm" variant="ghost" className="shrink-0 whitespace-nowrap" onClick={endSearch}>
+                <X size={14} className="shrink-0" /> Close search
               </Button>
             </div>
           ) : (
@@ -570,7 +585,8 @@ export function BrowserPage() {
             {path !== null && !search && (
               <IconButton
                 label="Search this folder"
-                className="sm:hidden"
+                // Phones and upright tablets: folded away, to leave room for the folder's name.
+                className="sm:not-pointer-coarse:hidden lg:hidden"
                 onClick={() => {
                   // Synchronous render so the field can be focused inside the tap (iOS only opens the keyboard then).
                   flushSync(() => setMobileSearch(true));
@@ -584,8 +600,8 @@ export function BrowserPage() {
               <form
                 className={
                   mobileSearch
-                    ? "absolute inset-0 z-30 flex items-center gap-2 bg-surface px-3 sm:static sm:z-auto sm:block sm:bg-transparent sm:px-0"
-                    : "hidden sm:block"
+                    ? "absolute inset-0 z-30 flex items-center gap-2 bg-surface px-3 sm:not-pointer-coarse:static sm:not-pointer-coarse:block sm:not-pointer-coarse:px-0 lg:static lg:block lg:px-0"
+                    : "hidden sm:not-pointer-coarse:block lg:block"
                 }
                 onSubmit={(e) => {
                   e.preventDefault();
@@ -603,7 +619,7 @@ export function BrowserPage() {
                     placeholder="Filter, or Enter to search"
                     enterKeyHint="search"
                     type="search"
-                    className="h-9 w-full rounded-lg border border-line bg-surface-2 pl-8 pr-3 text-[13px] text-ink placeholder:text-ink-3 focus:border-accent focus:bg-surface focus:outline-none sm:h-8 sm:w-56 sm:pr-8 max-lg:sm:pointer-coarse:w-40 pointer-coarse:h-10 lg:w-64 [&::-webkit-search-cancel-button]:hidden"
+                    className="h-9 w-full rounded-lg border border-line bg-surface-2 pl-8 pr-3 text-[13px] text-ink placeholder:text-ink-3 focus:border-accent focus:bg-surface focus:outline-none sm:h-8 sm:not-pointer-coarse:w-56 sm:pr-8 pointer-coarse:h-10 lg:w-64! [&::-webkit-search-cancel-button]:hidden"
                   />
                   <kbd className="pointer-events-none absolute right-2 top-1/2 hidden -translate-y-1/2 rounded border border-line px-1 text-[11px] text-ink-3 sm:block pointer-coarse:hidden">/</kbd>
                 </label>
@@ -611,7 +627,7 @@ export function BrowserPage() {
                   size="sm"
                   variant="ghost"
                   type="button"
-                  className="shrink-0 sm:hidden"
+                  className="shrink-0 sm:not-pointer-coarse:hidden lg:hidden"
                   onClick={() => {
                     setFilter("");
                     setMobileSearch(false);
@@ -706,17 +722,16 @@ export function BrowserPage() {
                 ) : (
                   // Keyed by place and view: the reveal plays when you arrive, not on every refresh.
                   // While a new sort loads, the old rows stay readable but quieter.
-                  <div key={`${view}:${search?.id ?? path ?? ""}`} className={`reveal-down transition-opacity ${listing.isPlaceholderData ? "opacity-55" : ""}`} aria-busy={listing.isPlaceholderData}>
+                  <div key={`${view}:${search?.id ?? path ?? ""}`} className={`fade-in transition-opacity ${listing.isPlaceholderData ? "opacity-55" : ""}`} aria-busy={listing.isPlaceholderData}>
                     {view === "list" ? (
                       <FileTable
-                        {...handlers}
+                        {...listProps}
                         {...sorting}
                         expanded={details?.path ?? null}
-                        onExpand={toggleDetails}
                         renderDetails={(item) => <ItemDetails item={item} inline favourite={favPaths.has(item.path)} onFavourite={() => toggleFavourite(item)} />}
                       />
                     ) : (
-                      <FileGrid {...handlers} {...sorting} />
+                      <FileGrid {...listProps} {...sorting} />
                     )}
                   </div>
                 )}
@@ -728,7 +743,7 @@ export function BrowserPage() {
                   </div>
                 )}
                 {total !== undefined && !error && !loading && (items.length > 0 || Boolean(search)) && (
-                  <p className="tabular px-5 pb-6 pt-2 text-xs text-ink-3 max-sm:pb-24">
+                  <p className="list-end tabular px-5 pt-2 text-xs text-ink-3">
                     {search
                       ? `${total} ${total === 1 ? "match" : "matches"}${results.data?.finished ? "" : ", still searching"}`
                       : filter
@@ -763,7 +778,7 @@ export function BrowserPage() {
             )}
             {/* Phones: the main action sits under the thumb instead of in the far top corner. */}
             {canWrite && !lockedErr && selection.length === 0 && (
-              <div className="absolute bottom-4 right-4 z-20 sm:hidden">
+              <div className={`absolute bottom-4 right-4 sm:hidden ${newMenu ? "z-50" /* above the activity panel */ : "z-20"}`}>
                 <button
                   className="press flex h-14 w-14 items-center justify-center rounded-2xl bg-accent text-accent-ink shadow-pop"
                   aria-label="New"
@@ -1068,7 +1083,7 @@ function SelectionBar(p: {
   ];
   return (
     <div
-      className="selection-bar z-20 shrink-0 border-line bg-[color-mix(in_oklab,var(--accent-soft)_75%,var(--surface))] max-sm:border-t sm:absolute sm:inset-x-0 sm:top-0 sm:flex sm:h-11 sm:items-center sm:gap-1 sm:border-b sm:pr-2 md:pr-4"
+      className="selection-bar z-15 shrink-0 border-line bg-[color-mix(in_oklab,var(--accent-soft)_75%,var(--surface))] max-sm:border-t sm:absolute sm:inset-x-0 sm:top-0 sm:flex sm:h-11 sm:items-center sm:gap-1 sm:border-b sm:pr-2 md:pr-4"
       role="toolbar"
       aria-label="Selection actions"
     >
@@ -1087,7 +1102,7 @@ function SelectionBar(p: {
             key={label}
             onClick={run}
             title={label}
-            className={`press inline-flex items-center justify-center gap-1.5 rounded-lg text-[13px] font-medium hover:bg-surface max-sm:h-14 max-sm:min-w-0 max-sm:flex-1 max-sm:flex-col max-sm:gap-1 max-sm:text-[11px] sm:h-8 sm:px-2.5 sm:pointer-coarse:h-10 ${danger ? "text-danger sm:ml-auto" : "text-ink-2 hover:text-ink"}`}
+            className={`press inline-flex items-center justify-center gap-1.5 rounded-lg text-[13px] font-medium hover:bg-surface max-sm:h-14 max-sm:min-w-0 max-sm:flex-1 max-sm:flex-col max-sm:gap-1 max-sm:text-[11px] sm:h-8 sm:px-2.5 sm:pointer-coarse:h-10 sm:pointer-coarse:min-w-10 ${danger ? "text-danger sm:ml-auto" : "text-ink-2 hover:text-ink"}`}
           >
             <I size={16} aria-hidden /> <span className="sm:max-lg:sr-only">{label}</span>
           </button>
@@ -1117,7 +1132,7 @@ function Breadcrumbs({ path, secret }: { path: string | null; secret: boolean })
   const crumbs = path ? pathCrumbs(path) : [];
   return (
     <nav aria-label="Breadcrumb" className="flex min-w-0 items-center text-[13.5px]">
-      <Link replace={false} to="/browse" className={`shrink-0 rounded-md px-1.5 py-1 ${crumbs.length ? "hidden sm:inline sm:max-lg:pointer-coarse:hidden text-ink-2 hover:bg-surface-2 hover:text-ink" : "font-medium text-ink"}`}>
+      <Link replace={false} to="/browse" className={`shrink-0 rounded-md px-1.5 py-1 pointer-coarse:py-2.5 ${crumbs.length ? "hidden sm:inline sm:max-lg:pointer-coarse:hidden text-ink-2 hover:bg-surface-2 hover:text-ink" : "font-medium text-ink"}`}>
         All folders
       </Link>
       {crumbs.map((c, i) => {
@@ -1143,18 +1158,34 @@ function Breadcrumbs({ path, secret }: { path: string | null; secret: boolean })
   );
 }
 
-interface ItemHandlers {
-  items: FileItem[];
-  isSelected: (p: string) => boolean;
+interface RowActions {
   onClick: (i: FileItem, e: React.MouseEvent) => void;
   onDoubleClick: (i: FileItem) => void;
   onToggle: (p: string) => void;
-  onMenu: (i: FileItem, x: number, y: number) => void;
+  onMenu: (i: FileItem, x: number, y: number, viaButton?: boolean) => void;
+  onExpand: (i: FileItem) => void;
+}
+
+interface ListProps {
+  items: FileItem[];
+  picked: Set<string>;
+  /** Never changes, so it doesn't undo the rows' memo. */
+  actions: RowActions;
   /** Search results: show where each item lives. */
-  showPath?: boolean;
+  showPath: boolean;
   /** Being deleted or moved: shown dimmed until the NAS confirms. */
   working: Set<string>;
   favourites: Set<string>;
+}
+
+/** Everything one row or tile shows. Only plain values, so a row re-renders only when something in it changed. */
+interface RowProps {
+  item: FileItem;
+  sel: boolean;
+  busy: boolean;
+  favourite: boolean;
+  showPath: boolean;
+  actions: RowActions;
 }
 
 interface Sorting {
@@ -1187,14 +1218,14 @@ function Check({ checked, label, onChange, className = "", hidden }: { checked: 
         checked={checked}
         aria-label={label}
         onChange={(e) => (pulse(e.currentTarget), onChange())}
-        className={`h-4 w-4 shrink-0 cursor-pointer rounded border-line accent-[var(--accent)] transition-opacity pointer-coarse:h-5 pointer-coarse:w-5 ${hidden ? "opacity-0 focus:opacity-100 group-hover:opacity-100 pointer-coarse:opacity-100" : ""}`}
+        className={`h-4 w-4 shrink-0 cursor-pointer rounded border-line accent-[var(--accent)] transition-opacity pointer-coarse:h-5 pointer-coarse:w-5 ${hidden ? "opacity-0 focus:opacity-100 group-hover:opacity-100 group-data-picking/list:opacity-100 pointer-coarse:opacity-100" : ""}`}
       />
     </label>
   );
 }
 
 /** Three dots: the same menu as a right click, for touch and for discovery. */
-function ItemMenuButton({ item, onMenu, className = "" }: { item: FileItem; onMenu: ItemHandlers["onMenu"]; className?: string }) {
+function ItemMenuButton({ item, onMenu, className = "" }: { item: FileItem; onMenu: RowActions["onMenu"]; className?: string }) {
   return (
     <button
       className={`press inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-md text-ink-3 hover:bg-surface hover:text-ink pointer-coarse:h-11 pointer-coarse:w-10 ${className}`}
@@ -1203,7 +1234,7 @@ function ItemMenuButton({ item, onMenu, className = "" }: { item: FileItem; onMe
       onClick={(e) => {
         e.stopPropagation();
         const r = e.currentTarget.getBoundingClientRect();
-        onMenu(item, r.left, r.bottom);
+        onMenu(item, r.left, r.bottom, true);
       }}
     >
       <MoreHorizontal size={16} />
@@ -1212,17 +1243,17 @@ function ItemMenuButton({ item, onMenu, className = "" }: { item: FileItem; onMe
 }
 
 function FileTable({
-  items, isSelected, onClick, onDoubleClick, onToggle, onMenu, showPath, working, favourites, sort, onSort, sortable, allSelected, onSelectAll, expanded, onExpand, renderDetails,
-}: ItemHandlers & Sorting & { expanded: string | null; onExpand: (i: FileItem) => void; renderDetails: (i: FileItem) => ReactNode }) {
+  items, picked, actions, showPath, working, favourites, sort, onSort, sortable, allSelected, onSelectAll, expanded, renderDetails,
+}: ListProps & Sorting & { expanded: string | null; renderDetails: (i: FileItem) => ReactNode }) {
   const head = (by: SortBy, label: string, className = "") => (
     <th scope="col" className={`h-11 px-3 font-medium ${className}`} aria-sort={sort.by === by ? (sort.dir === "asc" ? "ascending" : "descending") : "none"}>
       {sortable ? <SortButton by={by} label={label} sort={sort} onSort={onSort} /> : label}
     </th>
   );
-  const any = items.some((i) => isSelected(i.path));
+  const chunks = useMemo(() => Array.from({ length: Math.ceil(items.length / CHUNK_ROWS) }, (_, n) => items.slice(n * CHUNK_ROWS, (n + 1) * CHUNK_ROWS)), [items]);
   return (
-    <table className="w-full table-fixed border-separate border-spacing-0 text-[13.5px]">
-      <thead className="sticky top-0 z-10 bg-bg/95 text-left text-xs text-ink-3 backdrop-blur">
+    <table data-picking={picked.size > 0 || undefined} className="group/list w-full table-fixed border-separate border-spacing-0 text-[13.5px]">
+      <thead className="sticky top-0 z-10 bg-bg text-left text-xs text-ink-3">
         <tr className="[&>th]:border-b [&>th]:border-line">
           <th scope="col" className="w-10 p-0">
             <Check checked={allSelected} label="Select all" onChange={() => onSelectAll(!allSelected)} className="h-11 w-10 pl-4" />
@@ -1233,75 +1264,88 @@ function FileTable({
           {head("type", "Kind", "hidden w-36 lg:table-cell")}
         </tr>
       </thead>
-      <tbody>
-        {items.map((item) => {
-          const sel = isSelected(item.path);
-          const open = expanded === item.path;
-          const busy = working.has(item.path);
-          // Rows that open into their own details get a chevron; folders and media open elsewhere.
-          const expands = open || (!item.isDir && !mediaKind(item.name, item.isDir));
-          return (
-            <Fragment key={item.path}>
-              <tr
-                id={rowId(item.path)}
-                aria-selected={sel}
-                aria-busy={busy}
-                inert={busy}
-                tabIndex={-1}
-                className={`group cursor-pointer select-none transition-[background-color,opacity] duration-100 ${busy ? "opacity-45" : ""} ${sel ? "bg-accent-soft" : "hover:bg-surface-2/70"}`}
-                onClick={(e) => (e.stopPropagation(), onClick(item, e))}
-                onDoubleClick={() => onDoubleClick(item)}
-                onContextMenu={(e) => (e.preventDefault(), e.stopPropagation(), onMenu(item, e.clientX, e.clientY))}
-              >
-                <td className="border-b border-line p-0">
-                  {!isLocked(item) && (
-                    <Check checked={sel} label={`Select ${item.name}`} onChange={() => onToggle(item.path)} hidden={!sel && !any} className="h-11 w-10 pl-4" />
-                  )}
-                </td>
-                <td className="border-b border-line py-1.5 pl-1 pr-3 max-sm:pr-1">
-                  <span className="flex min-w-0 items-center gap-3">
-                    <span data-thumb className="inline-flex rounded-lg">
-                      <ListThumb item={item} />
-                    </span>
-                    <span className="min-w-0">
-                      <span className="flex min-w-0 items-center gap-1.5">
-                        <span className="truncate text-ink" title={item.name}>
-                          {item.name}
-                        </span>
-                        {favourites.has(item.path) && <Star size={12} className="shrink-0 fill-current text-accent" aria-label="Favourite" />}
-                      </span>
-                      {showPath && <span className="block truncate text-xs text-ink-3">{item.path.slice(0, item.path.lastIndexOf("/"))}</span>}
-                    </span>
-                    <span className="ml-auto flex shrink-0 items-center">
-                      {expands && (
-                        <button
-                          className="press inline-flex h-8 w-8 items-center justify-center rounded-md text-ink-3 hover:bg-surface hover:text-ink pointer-coarse:h-11 pointer-coarse:w-10"
-                          aria-label={`Properties of ${item.name}`}
-                          aria-expanded={open}
-                          aria-controls={`${rowId(item.path)}-details`}
-                          onClick={(e) => (e.stopPropagation(), onExpand(item))}
-                        >
-                          <ChevronDown size={16} className={`transition-[rotate] duration-200 ${open ? "rotate-180" : ""}`} />
-                        </button>
-                      )}
-                      <ItemMenuButton item={item} onMenu={onMenu} className={open ? "" : "sm:opacity-0 sm:group-hover:opacity-100 sm:focus-visible:opacity-100 pointer-coarse:opacity-100"} />
-                    </span>
-                  </span>
-                </td>
-                <td className="tabular hidden border-b border-line px-3 text-ink-2 sm:table-cell">{formatDate(item.modifiedAt)}</td>
-                <td className="tabular hidden border-b border-line px-3 text-right text-ink-2 md:table-cell">{item.isDir ? "" : formatBytes(item.size)}</td>
-                <td className="hidden truncate border-b border-line px-3 text-ink-2 lg:table-cell">{item.lock ? (isLocked(item) ? "Locked folder" : "Unlocked folder") : fileKind(item.name, item.isDir).label}</td>
-              </tr>
-              <DetailsRow open={open && !isLocked(item)} id={`${rowId(item.path)}-details`}>
-                {open ? renderDetails(item) : null}
-              </DetailsRow>
-            </Fragment>
-          );
-        })}
-      </tbody>
+      {chunks.map((rows, n) => (
+        <RowChunk key={n}>
+          {rows.map((item) => (
+            <FileRow
+              key={item.path}
+              item={item}
+              sel={picked.has(item.path)}
+              busy={working.has(item.path)}
+              favourite={favourites.has(item.path)}
+              showPath={showPath}
+              actions={actions}
+              details={expanded === item.path ? renderDetails(item) : null}
+            />
+          ))}
+        </RowChunk>
+      ))}
     </table>
   );
 }
+
+const FileRow = memo(function FileRow({ item, sel, busy, favourite, showPath, actions, details }: RowProps & { details: ReactNode }) {
+  const open = details !== null;
+  // Rows that open into their own details get a chevron; folders and media open elsewhere.
+  const expands = open || (!item.isDir && !mediaKind(item.name, item.isDir));
+  return (
+    <>
+      <tr
+        id={rowId(item.path)}
+        aria-selected={sel}
+        aria-busy={busy}
+        inert={busy}
+        tabIndex={-1}
+        className={`group cursor-pointer select-none transition-[background-color,opacity] duration-100 ${busy ? "opacity-45" : ""} ${sel ? "bg-accent-soft" : "hover:bg-surface-2/70"}`}
+        onClick={(e) => (e.stopPropagation(), actions.onClick(item, e))}
+        onDoubleClick={() => actions.onDoubleClick(item)}
+        onContextMenu={(e) => (e.preventDefault(), e.stopPropagation(), actions.onMenu(item, e.clientX, e.clientY))}
+      >
+        <td className="border-b border-line p-0">
+          {!isLocked(item) && (
+            <Check checked={sel} label={`Select ${item.name}`} onChange={() => actions.onToggle(item.path)} hidden={!sel} className="h-11 w-10 pl-4" />
+          )}
+        </td>
+        <td className="border-b border-line py-1.5 pl-1 pr-3 max-sm:pr-1">
+          <span className="flex min-w-0 items-center gap-3">
+            <span data-thumb className="inline-flex rounded-lg">
+              <ListThumb item={item} />
+            </span>
+            <span className="min-w-0">
+              <span className="flex min-w-0 items-center gap-1.5">
+                <span className="truncate text-ink" title={item.name}>
+                  {item.name}
+                </span>
+                {favourite && <Star size={12} className="shrink-0 fill-current text-accent" aria-label="Favourite" />}
+              </span>
+              {showPath && <span className="block truncate text-xs text-ink-3">{item.path.slice(0, item.path.lastIndexOf("/"))}</span>}
+            </span>
+            <span className="ml-auto flex shrink-0 items-center">
+              {expands && (
+                <button
+                  className="press inline-flex h-8 w-8 items-center justify-center rounded-md text-ink-3 hover:bg-surface hover:text-ink pointer-coarse:h-11 pointer-coarse:w-10"
+                  aria-label={`Properties of ${item.name}`}
+                  aria-expanded={open}
+                  aria-controls={`${rowId(item.path)}-details`}
+                  onClick={(e) => (e.stopPropagation(), actions.onExpand(item))}
+                >
+                  <ChevronDown size={16} className={`transition-[rotate] duration-200 ${open ? "rotate-180" : ""}`} />
+                </button>
+              )}
+              <ItemMenuButton item={item} onMenu={actions.onMenu} className={open ? "" : "sm:opacity-0 sm:group-hover:opacity-100 sm:focus-visible:opacity-100 pointer-coarse:opacity-100"} />
+            </span>
+          </span>
+        </td>
+        <td className="tabular hidden border-b border-line px-3 text-ink-2 sm:table-cell">{formatDate(item.modifiedAt)}</td>
+        <td className="tabular hidden border-b border-line px-3 text-right text-ink-2 md:table-cell">{item.isDir ? "" : formatBytes(item.size)}</td>
+        <td className="hidden truncate border-b border-line px-3 text-ink-2 lg:table-cell">{item.lock ? (isLocked(item) ? "Locked folder" : "Unlocked folder") : fileKind(item.name, item.isDir).label}</td>
+      </tr>
+      <DetailsRow open={open && !isLocked(item)} id={`${rowId(item.path)}-details`}>
+        {details}
+      </DetailsRow>
+    </>
+  );
+});
 
 /** How many table columns are showing: a cell spanning hidden ones would add phantom columns. Matches the sm/md/lg classes on the headings. */
 const WIDTHS = ["(width >= 40rem)", "(width >= 48rem)", "(width >= 64rem)"];
@@ -1340,11 +1384,10 @@ function DetailsRow({ open, id, children }: { open: boolean; id: string; childre
   );
 }
 
-function FileGrid({ items, isSelected, onClick, onDoubleClick, onToggle, onMenu, showPath, working, favourites, sort, onSort, sortable, allSelected, onSelectAll }: ItemHandlers & Sorting) {
-  const any = items.some((i) => isSelected(i.path));
+function FileGrid({ items, picked, actions, showPath, working, favourites, sort, onSort, sortable, allSelected, onSelectAll }: ListProps & Sorting) {
   return (
     <>
-      <div className="sticky top-0 z-10 flex h-11 items-center gap-5 border-b border-line bg-bg/95 text-xs font-medium text-ink-3 backdrop-blur" role="group" aria-label="Sort">
+      <div className="sticky top-0 z-10 flex h-11 items-center gap-5 border-b border-line bg-bg text-xs font-medium text-ink-3" role="group" aria-label="Sort">
         <Check checked={allSelected} label="Select all" onChange={() => onSelectAll(!allSelected)} className="-mr-4 h-11 w-10 pl-4" />
         {sortable ? (
           <>
@@ -1356,49 +1399,59 @@ function FileGrid({ items, isSelected, onClick, onDoubleClick, onToggle, onMenu,
           <span>Name</span>
         )}
       </div>
-      <ul className="grid grid-cols-[repeat(auto-fill,minmax(130px,1fr))] gap-2 p-3 sm:grid-cols-[repeat(auto-fill,minmax(150px,1fr))] sm:p-4 md:p-5" role="listbox" aria-label="Files" aria-multiselectable="true">
-        {items.map((item) => {
-          const sel = isSelected(item.path);
-          return (
-            <li
-              key={item.path}
-              id={rowId(item.path)}
-              role="option"
-              aria-selected={sel}
-              aria-busy={working.has(item.path)}
-              inert={working.has(item.path)}
-              className={`group relative flex cursor-pointer select-none flex-col gap-2 rounded-xl border p-1.5 pb-2.5 transition-[background-color,border-color,opacity] duration-100 ${working.has(item.path) ? "opacity-45" : ""} ${
-                sel ? "border-accent/40 bg-accent-soft" : "border-transparent hover:bg-surface-2/70"
-              }`}
-              onClick={(e) => (e.stopPropagation(), onClick(item, e))}
-              onDoubleClick={() => onDoubleClick(item)}
-              onContextMenu={(e) => (e.preventDefault(), e.stopPropagation(), onMenu(item, e.clientX, e.clientY))}
-            >
-              {!isLocked(item) && (
-                <Check checked={sel} label={`Select ${item.name}`} onChange={() => onToggle(item.path)} hidden={!sel && !any} className="absolute left-0 top-0 z-10 h-10 w-10 justify-center pointer-coarse:h-11 pointer-coarse:w-11" />
-              )}
-              <span data-thumb className="block rounded-lg">
-                <GridThumb item={item} />
-              </span>
-              <span className="flex min-w-0 items-start gap-0.5 px-1">
-                <span className="min-w-0 flex-1">
-                <span className="line-clamp-2 break-words text-[13px] leading-snug text-ink" title={item.name}>
-                  {item.name}
-                  {favourites.has(item.path) && <Star size={11} className="ml-1 inline fill-current text-accent" aria-label="Favourite" />}
-                </span>
-                <span className="tabular mt-0.5 block truncate text-[11.5px] text-ink-3">
-                  {showPath ? item.path.slice(0, item.path.lastIndexOf("/")) : item.isDir ? formatDate(item.modifiedAt) : formatBytes(item.size)}
-                </span>
-                </span>
-                <ItemMenuButton item={item} onMenu={onMenu} className="-mr-1 pointer-coarse:-my-1 sm:opacity-0 sm:group-hover:opacity-100 sm:focus-visible:opacity-100 pointer-coarse:opacity-100" />
-              </span>
-            </li>
-          );
-        })}
+      <ul data-picking={picked.size > 0 || undefined} className="group/list grid grid-cols-[repeat(auto-fill,minmax(130px,1fr))] gap-2 p-3 sm:grid-cols-[repeat(auto-fill,minmax(150px,1fr))] sm:p-4 md:p-5" role="listbox" aria-label="Files" aria-multiselectable="true">
+        {items.map((item) => (
+          <FileTile
+            key={item.path}
+            item={item}
+            sel={picked.has(item.path)}
+            busy={working.has(item.path)}
+            favourite={favourites.has(item.path)}
+            showPath={showPath}
+            actions={actions}
+          />
+        ))}
       </ul>
     </>
   );
 }
+
+const FileTile = memo(function FileTile({ item, sel, busy, favourite, showPath, actions }: RowProps) {
+  return (
+    <li
+      id={rowId(item.path)}
+      role="option"
+      aria-selected={sel}
+      aria-busy={busy}
+      inert={busy}
+      className={`tile group relative flex cursor-pointer select-none flex-col gap-2 rounded-xl border p-1.5 pb-2.5 transition-[background-color,border-color,opacity] duration-100 ${busy ? "opacity-45" : ""} ${
+        sel ? "border-accent/40 bg-accent-soft" : "border-transparent hover:bg-surface-2/70"
+      }`}
+      onClick={(e) => (e.stopPropagation(), actions.onClick(item, e))}
+      onDoubleClick={() => actions.onDoubleClick(item)}
+      onContextMenu={(e) => (e.preventDefault(), e.stopPropagation(), actions.onMenu(item, e.clientX, e.clientY))}
+    >
+      {!isLocked(item) && (
+        <Check checked={sel} label={`Select ${item.name}`} onChange={() => actions.onToggle(item.path)} hidden={!sel} className="absolute left-0 top-0 z-10 h-10 w-10 justify-center pointer-coarse:h-11 pointer-coarse:w-11" />
+      )}
+      <span data-thumb className="block rounded-lg">
+        <GridThumb item={item} />
+      </span>
+      <span className="flex min-w-0 items-start gap-0.5 px-1">
+        <span className="min-w-0 flex-1">
+        <span className="line-clamp-2 break-words text-[13px] leading-snug text-ink" title={item.name}>
+          {item.name}
+          {favourite && <Star size={11} className="ml-1 inline fill-current text-accent" aria-label="Favourite" />}
+        </span>
+        <span className="tabular mt-0.5 block truncate text-[11.5px] text-ink-3">
+          {showPath ? item.path.slice(0, item.path.lastIndexOf("/")) : item.isDir ? formatDate(item.modifiedAt) : formatBytes(item.size)}
+        </span>
+        </span>
+        <ItemMenuButton item={item} onMenu={actions.onMenu} className="-mr-1 pointer-coarse:-my-1 sm:opacity-0 sm:group-hover:opacity-100 sm:focus-visible:opacity-100 pointer-coarse:opacity-100" />
+      </span>
+    </li>
+  );
+});
 
 /**
  * Menu for one or more items. Opens at the pointer on larger screens and as a

@@ -30,16 +30,21 @@ export interface Activity {
   finishedAt?: number;
 }
 
-interface Ctx {
+interface State {
   items: Activity[];
   busy: boolean;
+}
+interface Actions {
   upload: (dest: string, files: File[]) => void;
   runTask: (kind: "copy" | "move" | "delete", title: string, start: () => Promise<{ taskId: string }>) => Promise<boolean>;
   dismiss: (key: string) => void;
   clearFinished: () => void;
 }
 
-const ActivityContext = createContext<Ctx | null>(null);
+// Two contexts: progress changes several times a second, the actions never do.
+// A component that only starts work isn't re-rendered by its progress.
+const StateContext = createContext<State | null>(null);
+const ActionsContext = createContext<Actions | null>(null);
 
 let seq = 0;
 const nextKey = () => `a${++seq}`;
@@ -61,6 +66,22 @@ export function ActivityProvider({ children }: { children: ReactNode }) {
   }, []);
   const add = useCallback((a: Activity) => setItems((list) => [...list, a]), []);
   const refresh = useCallback(() => qc.invalidateQueries({ queryKey: ["list"] }), [qc]);
+  // Finished uploads share refreshes: one at a time, with a pause in between.
+  // One per file restarted the listing over and over, on a NAS busy saving.
+  const refreshing = useRef<{ again: boolean } | null>(null);
+  const refreshSoon = useCallback(async () => {
+    if (refreshing.current) return void (refreshing.current.again = true);
+    const run = (refreshing.current = { again: false });
+    try {
+      do {
+        run.again = false;
+        await refresh();
+        await sleep(REFRESH_GAP_MS);
+      } while (run.again);
+    } finally {
+      refreshing.current = null;
+    }
+  }, [refresh]);
 
   const pump = useCallback(() => {
     // Files start in the order they were added; how many send at once depends on their sizes.
@@ -249,7 +270,7 @@ export function ActivityProvider({ children }: { children: ReactNode }) {
             else if (st.state === "pushing") patch(key, { progress: st.size ? st.pushed / st.size : null });
           }
           patch(key, { state: "done", progress: 1, transfer: undefined, cancel: undefined });
-          void refresh();
+          void refreshSoon();
         } catch (e) {
           if ((e as Error).name === "AbortError") {
             if (id) void endpoints.uploadAbort(id).catch(() => undefined);
@@ -269,7 +290,7 @@ export function ActivityProvider({ children }: { children: ReactNode }) {
       } });
       pump();
     },
-    [patch, pump, refresh, chunkGate, offer],
+    [patch, pump, refreshSoon, chunkGate, offer],
   );
   start.current = startUpload;
 
@@ -361,10 +382,17 @@ export function ActivityProvider({ children }: { children: ReactNode }) {
     return () => window.removeEventListener("beforeunload", h);
   }, [busy]);
 
-  const value = useMemo(() => ({ items, busy, upload, runTask, dismiss, clearFinished }), [items, busy, upload, runTask, dismiss, clearFinished]);
-  return <ActivityContext.Provider value={value}>{children}</ActivityContext.Provider>;
+  const state = useMemo(() => ({ items, busy }), [items, busy]);
+  const actions = useMemo(() => ({ upload, runTask, dismiss, clearFinished }), [upload, runTask, dismiss, clearFinished]);
+  return (
+    <ActionsContext.Provider value={actions}>
+      <StateContext.Provider value={state}>{children}</StateContext.Provider>
+    </ActionsContext.Provider>
+  );
 }
 
+/** Least time between two refreshes of the list while uploads finish. */
+const REFRESH_GAP_MS = 1500;
 /** Names per duplicate check (the server's limit). */
 const CHECK_NAMES_MAX = 200;
 /** Numbered names tried per check for "Add as well". */
@@ -400,8 +428,14 @@ async function withRetry<T>(fn: () => Promise<T>, signal: AbortSignal): Promise<
 
 export const isFinished = (a: Activity) => a.state === "done" || a.state === "error" || a.state === "conflict" || a.state === "cancelled";
 
-export function useActivity(): Ctx {
-  const c = useContext(ActivityContext);
-  if (!c) throw new Error("useActivity outside ActivityProvider");
-  return c;
+/** Start or clear work, without following its progress. */
+export function useActivityActions(): Actions {
+  const a = useContext(ActionsContext);
+  if (!a) throw new Error("useActivity outside ActivityProvider");
+  return a;
+}
+
+export function useActivity(): State & Actions {
+  const actions = useActivityActions();
+  return { ...useContext(StateContext)!, ...actions };
 }

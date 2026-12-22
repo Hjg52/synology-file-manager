@@ -39,7 +39,7 @@ export function TrashTimer() {
         </label>
         <select
           id={id}
-          className="h-9 rounded-lg border border-line bg-surface px-2 text-base text-ink sm:text-[13px]"
+          className="h-9 pointer-coarse:h-11 rounded-lg border border-line bg-surface px-2 text-base text-ink sm:text-[13px]"
           value={pending ?? days ?? ""}
           disabled={saving}
           onChange={(e) => {

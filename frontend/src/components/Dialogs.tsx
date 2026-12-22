@@ -188,14 +188,14 @@ export function FolderPicker({ title, action, start, exclude, onPick, onClose, n
         <IconButton label="Up one level" disabled={at === null} onClick={() => setAt(up)}>
           <ChevronLeft size={16} />
         </IconButton>
-        <button className="rounded px-1 text-ink-2 hover:text-ink" onClick={() => setAt(null)}>
+        <button className="shrink-0 rounded px-1 text-ink-2 hover:text-ink pointer-coarse:min-h-11" onClick={() => setAt(null)}>
           All folders
         </button>
         {at &&
           pathCrumbs(at).map((c) => (
             <span key={c.path} className="flex min-w-0 items-center">
               <ChevronRight size={13} className="shrink-0 text-ink-3" aria-hidden />
-              <button className="truncate rounded px-1 text-ink-2 hover:text-ink" onClick={() => setAt(c.path)}>
+              <button className="truncate rounded px-1 text-ink-2 hover:text-ink pointer-coarse:min-h-11" onClick={() => setAt(c.path)}>
                 {c.name}
               </button>
             </span>
@@ -216,9 +216,9 @@ export function FolderPicker({ title, action, start, exclude, onPick, onClose, n
               disabled={blocked(f.path)}
               onClick={() => setAt(f.path)}
             >
-              {at === null ? <HardDrive size={15} className="text-ink-3" /> : <Folder size={15} className="text-accent" />}
+              {at === null ? <HardDrive size={15} className="shrink-0 text-ink-3" /> : <Folder size={15} className="shrink-0 text-accent" />}
               <span className="truncate">{f.name}</span>
-              <ChevronRight size={14} className="ml-auto text-ink-3" aria-hidden />
+              <ChevronRight size={14} className="ml-auto shrink-0 text-ink-3" aria-hidden />
             </button>
           </li>
         ))}
